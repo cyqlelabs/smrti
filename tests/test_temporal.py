@@ -222,6 +222,19 @@ def test_the_resolution_lands_in_the_stored_text_before_it_is_embedded(db_path, 
     assert atom.metadata["temporal"] == [{"text": "tomorrow", "resolved": "2026-08-27"}]
 
 
+def test_a_dated_turn_sent_twice_is_stored_once(db_path, monkeypatch):
+    """The proxy looked the turn up as it arrived, and the stored text carries
+    the date it resolved to, so no turn with a date ever matched itself."""
+    from smrti.servers import proxy
+
+    _stub_resolve(monkeypatch)
+    mem = Smrti(db_path=db_path, tenant_id="test", write_space="default", temporal=True)
+    monkeypatch.setattr(proxy, "get_mem", lambda tenant, space: mem)
+
+    assert proxy._remember_now("The session is tomorrow", "test", "default", "user", None)
+    assert proxy._remember_now("The session is tomorrow", "test", "default", "user", None) == ""
+
+
 def test_beliefs_get_their_deixis_resolved_too(db_path, monkeypatch):
     _stub_resolve(monkeypatch)
     mem = Smrti(db_path=db_path, tenant_id="test", write_space="default", temporal=True)

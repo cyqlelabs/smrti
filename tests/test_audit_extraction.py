@@ -342,6 +342,29 @@ def test_an_accent_is_not_a_different_name_but_a_kana_mark_is(mem):
     assert _resolve(mem, "かとう", "person") != _resolve(mem, "がとう", "person")
 
 
+def test_a_name_is_one_entity_however_its_whitespace_falls_and_a_blob_is_none(mem):
+    """"Acme\\n\\n  Corp" was a second entity beside "Acme Corp", and a tagged
+    base64 blob became a concept four thousand characters long."""
+    blob = "QUJD" * 1000
+    episode = mem.remember("I work at Acme Corp", valence=0.0)
+
+    ids = extract._resolve_ner_entities(
+        [{"name": "Acme Corp", "type": "organization"},
+         {"name": "Acme\n\n  Corp", "type": "organization"},
+         {"name": blob, "type": "concept"}],
+        episode, mem,
+    )
+    extract._link_claims(
+        [{"subject": "Acme\tCorp", "predicate": "uses", "object": "Postgres\n 17"},
+         {"subject": "Acme Corp", "predicate": "uses", "object": blob}],
+        ids, mem, episode,
+    )
+
+    rows = mem.db.fetchall("SELECT label FROM atoms WHERE type = 'concept' ORDER BY label")
+    assert [r["label"] for r in rows] == ["Acme Corp", "Postgres 17"]
+    assert len(mem.db.fetchall("SELECT id FROM atoms WHERE relation = 'uses'")) == 1
+
+
 def test_an_entity_another_writer_created_meanwhile_is_reused(mem):
     """Two processes resolving one new name each created it: the lookup ran
     before the slow embedding and the insert after it."""

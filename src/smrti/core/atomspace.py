@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import struct
 from typing import Optional
 
 from smrti.core.db import Database, fts_write, stable_rowid, vec_delete, vec_insert
@@ -130,8 +129,8 @@ class AtomSpace:
         intrinsic split exists to prevent.
 
         ``embedding`` lets a caller that already embedded the text (the
-        resolver probes the vector index with it first) hand the vector over
-        instead of paying for the encoding twice. ``require_vector=False``
+        resolver probes the vector index with a name first) hand the vector
+        over instead of paying for the encoding twice. ``require_vector=False``
         lets a background writer whose encoder just failed store the row
         without one rather than lose the atom; the lexical index still
         carries it, and a later text change re-embeds it.
@@ -208,13 +207,14 @@ class AtomSpace:
         if (not existing_vec or content_changed) and (
             embedding is not None or require_vector
         ):
-            if embedding is None:
-                embedding = self._embed.embed(embedding_text(atom))
-            vec_bytes = struct.pack(f"{len(embedding)}f", *embedding)
+            vectors = (
+                [embedding] if embedding is not None
+                else self._embed.embed_passage(embedding_text(atom))
+            )
             if existing_vec:
                 statements.extend(vec_delete([atom.id]))
-            statements.append(
-                vec_insert(atom.id, vec_bytes, atom.tenant_id, atom.space, atom.label)
+            statements.extend(
+                vec_insert(atom.id, vectors, atom.tenant_id, atom.space, atom.label)
             )
         elif not existing_vec:
             # Stored without a vector: mark it, so the epoch's repair pass
@@ -227,8 +227,9 @@ class AtomSpace:
             )
         return statements
 
-    def file_vectors(self, vectors: list[tuple[Atom, list[float]]]) -> None:
-        """File each atom's vector as its index row, and clear its missing mark.
+    def file_vectors(self, vectors: list[tuple[Atom, list[list[float]]]]) -> None:
+        """File each atom's vectors (``embed_passage`` of its text) as its
+        index rows, and clear its missing mark.
 
         The vectors were computed from the atoms as the caller read them,
         outside any transaction, so each is filed only if the atom still
@@ -237,7 +238,7 @@ class AtomSpace:
         forgotten atom's vector was removed on purpose.
         """
         with self._db.transaction() as conn:
-            for atom, embedding in vectors:
+            for atom, passage in vectors:
                 current = conn.execute(
                     f"""UPDATE atoms SET metadata = json_remove({ATOM_METADATA_JSON}, '$.{VECTOR_MISSING}')
                         WHERE id = ? AND label = ? AND content IS ? AND NOT {ATOM_FORGOTTEN}""",
@@ -245,10 +246,9 @@ class AtomSpace:
                 ).rowcount
                 if not current:
                     continue
-                vec_bytes = struct.pack(f"{len(embedding)}f", *embedding)
                 for sql, params in (
                     *vec_delete([atom.id]),
-                    vec_insert(atom.id, vec_bytes, atom.tenant_id, atom.space, atom.label),
+                    *vec_insert(atom.id, passage, atom.tenant_id, atom.space, atom.label),
                 ):
                     conn.execute(sql, params)
 
@@ -328,11 +328,10 @@ class AtomSpace:
             and (prior["label"] != atom.label or prior["content"] != atom.content)
         ):
             statements.extend(fts_write(self._db, atom.id, atom.label, atom.content))
-            embedding = self._embed.embed(embedding_text(atom))
-            vec_bytes = struct.pack(f"{len(embedding)}f", *embedding)
+            vectors = self._embed.embed_passage(embedding_text(atom))
             statements.extend(vec_delete([atom.id]))
-            statements.append(
-                vec_insert(atom.id, vec_bytes, atom.tenant_id, atom.space, atom.label)
+            statements.extend(
+                vec_insert(atom.id, vectors, atom.tenant_id, atom.space, atom.label)
             )
 
         self._db.execute_batch(statements)

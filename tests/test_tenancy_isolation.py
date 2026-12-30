@@ -424,7 +424,7 @@ def test_repeated_read_spaces_are_probed_once(atomspace, db, embed):
     finally:
         db.fetchall = real_fetchall
 
-    assert len(probes) == 1
+    assert len(probes) == len(set(probes)) == 2  # the openings and the later windows
     assert len(results) == 1  # and no duplicated candidates
 
 

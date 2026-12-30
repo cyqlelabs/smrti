@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 import struct
 import time
@@ -106,6 +107,24 @@ _ID_CHUNK = 400
 # an error, not a shorter answer.
 _KNN_MAX_K = 4096
 
+# What a match on a later window of a long text counts for, against one on
+# its opening. A text of ten windows has ten chances to pass near any
+# question, so at full weight long replies crowd out short answers: hit@5 on
+# LongMemEval fell from .871 to .849. At 0.9 it is .864, within noise, and a
+# fact at the end of a long message is found in the first five 66 times in
+# 100 rather than 5.
+_WINDOW_WEIGHT = 0.9
+
+# The two halves of the vector probe. Several of the nearest windows can be
+# one text's, so theirs is cast twice as wide and settles for half as many
+# atoms. Cast wider it found nothing more, for 77 ms against 44 at twenty
+# thousand long messages; cast as wide as the openings' it lost buried facts.
+_OPENINGS_SQL = """SELECT atom_id, distance FROM vec_atoms
+    WHERE embedding MATCH ? AND tenant_id = ? AND space = ? AND k = ?"""
+_WINDOWS_SQL = """SELECT w.atom_id AS atom_id, v.distance AS distance
+    FROM vec_windows v CROSS JOIN atom_windows w ON w.id = v.rowid
+    WHERE v.embedding MATCH ? AND v.tenant_id = ? AND v.space = ? AND v.k = ?"""
+
 # How long a counted space size stands in for a fresh count. The size only
 # sets the KNN pool, 4·√N clamped to 50–256, so a count a few writes old picks
 # the same pool, while counting on every recall scanned the whole partition:
@@ -144,6 +163,11 @@ _FTS_MAX_TERMS = 32
 # cross-language recall the index exists for lives entirely in the head.
 _FTS_POOL = 10
 
+# How many of the query's best BM25 matches carry a lexical match into the
+# ranking (see ``compute_salience``). Wider than the head that joins the pool,
+# because it only reorders candidates that are already in it.
+_LEXICAL_DEPTH = 100
+
 # The surfacing floor when neither the caller nor the personality names one.
 _DEFAULT_MIN_CONFIDENCE = 0.1
 
@@ -162,19 +186,19 @@ _RANKING_DEFAULTS = {
 }
 
 
-def _stored_vectors(atom_ids: list[str], db) -> dict[str, np.ndarray]:
-    """The stored vectors of *atom_ids*; an atom stored without one is absent.
+def _stored_similarities(atom_ids: list[str], query_vec, db) -> dict[str, float]:
+    """How close each of *atom_ids* is to the query on its stored vectors: its
+    opening's, or that of a later window when it is closer after
+    ``_WINDOW_WEIGHT``. An atom stored without a vector is absent.
 
     One statement per chunk, joined through a list of values so that vec0
     still answers each id as a point lookup: it answers ``rowid IN (...)`` by
     scanning every vector in the table, six times slower at twenty thousand
     atoms than the one-statement-per-candidate fetch it would replace.
     """
-    by_rowid = {stable_rowid(atom_id): atom_id for atom_id in atom_ids}
-    rowids = list(by_rowid)
-    vectors: dict[str, np.ndarray] = {}
-    for start in range(0, len(rowids), _ID_CHUNK):
-        chunk = rowids[start : start + _ID_CHUNK]
+    similarities: dict[str, float] = {}
+    for start in range(0, len(atom_ids), _ID_CHUNK):
+        chunk = {stable_rowid(atom_id): atom_id for atom_id in atom_ids[start : start + _ID_CHUNK]}
         values = ",".join("(?)" for _ in chunk)
         for row in db.fetchall(
             f"""WITH wanted(id) AS (VALUES {values})
@@ -183,8 +207,18 @@ def _stored_vectors(atom_ids: list[str], db) -> dict[str, np.ndarray]:
             tuple(chunk),
         ):
             if row["embedding"] is not None:
-                vectors[by_rowid[row["rowid"]]] = np.frombuffer(row["embedding"], dtype=np.float32)
-    return vectors
+                vector = np.frombuffer(row["embedding"], dtype=np.float32)
+                similarities[chunk[row["rowid"]]] = _cosine(query_vec, vector)
+        for row in db.fetchall(
+            f"""WITH wanted(id) AS (VALUES {values})
+                SELECT w.atom_id AS atom_id, v.embedding AS embedding
+                FROM wanted CROSS JOIN atom_windows w ON w.atom_id = wanted.id
+                CROSS JOIN vec_windows v ON v.rowid = w.id""",
+            tuple(chunk.values()),
+        ):
+            window = _WINDOW_WEIGHT * _cosine(query_vec, np.frombuffer(row["embedding"], dtype=np.float32))
+            similarities[row["atom_id"]] = max(similarities.get(row["atom_id"], window), window)
+    return similarities
 
 
 def _term_list(text: str) -> list[str]:
@@ -273,25 +307,34 @@ def _restates_query(
 def _lexical_entry_points(
     query: str, tenant_id: str, read_spaces: list[str], db, limit: int,
     min_confidence: float,
-) -> list[str]:
-    """Atom ids for the query's BM25 ranking, best first.
+) -> dict[str, float]:
+    """The query's BM25 ranking, best first: each atom id with how much of the
+    query it matched, in [0, 1].
 
     ``bm25()`` returns a score that is more negative the better the match, so
     ascending order is descending relevance. Only eligible atoms are ranked,
     so the head of the list is never spent on what could not surface.
+
+    The match is the score as a share of the query's whole information — the
+    score of a text of average length holding every term once — squared. Both
+    halves keep common words from counting as evidence. Scaled to the best
+    match instead, a memory sharing only "de" and "que" with a Spanish
+    question took the full score whenever nothing matched better, and on
+    XQuAD questions whose answer was stored in another language it pushed
+    that answer off the first place 19 times in a hundred; this costs 3.
 
     Empty when the build has no FTS5, when the query has no searchable terms,
     or when nothing matches — in every case retrieval carries on with the
     vector half alone, which is what it did before the lexical index existed.
     """
     if not db.fts_enabled:
-        return []
+        return {}
     terms = _term_list(query)
     if not terms:
-        return []
+        return {}
     spaces_ph = ",".join("?" * len(read_spaces))
     rows = db.fetchall(
-        f"""SELECT f.atom_id AS atom_id FROM atoms_fts f
+        f"""SELECT f.atom_id AS atom_id, -bm25(atoms_fts) AS score FROM atoms_fts f
             JOIN atoms a ON a.id = f.atom_id
             WHERE atoms_fts MATCH ?
               AND a.tenant_id = ? AND a.space IN ({spaces_ph})
@@ -301,7 +344,28 @@ def _lexical_entry_points(
             LIMIT ?""",
         (_fts_query(terms), tenant_id, *read_spaces, min_confidence, limit),
     )
-    return [r["atom_id"] for r in rows]
+    if not rows:
+        return {}
+    whole = _query_information(terms, db)
+    return {r["atom_id"]: min(1.0, max(0.0, r["score"] / whole)) ** 2 for r in rows}
+
+
+def _query_information(terms: list[str], db) -> float:
+    """The BM25 score of a text of average length holding each of *terms* once:
+    the sum of their inverse document frequencies.
+
+    Computed as FTS5's own ``bm25()`` computes it, over the whole index and
+    with the same floor, so the two are on one scale. The terms are counted
+    by matching them, which folds each one exactly as the index did.
+    """
+    counted = ", ".join(
+        "(SELECT COUNT(*) FROM atoms_fts WHERE atoms_fts MATCH ?)" for _ in terms
+    )
+    total, *holding = db.fetchone(
+        f"SELECT (SELECT COUNT(*) FROM atoms_fts_docsize), {counted}",
+        tuple(_fts_query([term]) for term in terms),
+    )
+    return sum(max(1e-6, math.log((total - n + 0.5) / (n + 0.5))) for n in holding)
 
 
 def _eligible_ids(
@@ -326,9 +390,12 @@ def _eligible_ids(
 
 
 def _knn_entry_points(
-    vec_bytes: bytes, tenant_id: str, space: str, db, pool: int, min_confidence: float,
-) -> list:
-    """The nearest *pool* eligible atoms in one space, ascending distance.
+    probe: str, limit: int, vec_bytes: bytes, tenant_id: str, space: str, db, pool: int,
+    min_confidence: float,
+) -> list[tuple[str, float]]:
+    """The nearest *pool* eligible atoms in one space and how close each is,
+    nearest first, by *probe* (``_OPENINGS_SQL`` or ``_WINDOWS_SQL``) cast
+    *limit* rows wide.
 
     A KNN probe is cut to its limit before anything looks at the rows, so a
     space whose nearest neighbours are forgotten or sunk hands back a pool
@@ -343,19 +410,17 @@ def _knn_entry_points(
     such a row is about nothing: it is dropped here, where sorting it would
     have aborted the whole recall.
     """
-    limit = pool
     while True:
-        rows = db.fetchall(
-            """SELECT atom_id, distance FROM vec_atoms
-               WHERE embedding MATCH ? AND tenant_id = ? AND space = ?
-               ORDER BY distance
-               LIMIT ?""",
-            (vec_bytes, tenant_id, space, limit),
-        )
-        eligible = _eligible_ids([r["atom_id"] for r in rows], tenant_id, space, db, min_confidence)
-        kept = [r for r in rows if r["distance"] is not None and r["atom_id"] in eligible]
-        if len(kept) >= pool or len(rows) < limit or limit >= _KNN_MAX_K:
-            return kept[:pool]
+        rows = db.fetchall(probe, (vec_bytes, tenant_id, space, limit))
+        nearest: dict[str, float] = {}
+        for row in rows:
+            if row["distance"] is not None:
+                nearest[row["atom_id"]] = max(1.0 - row["distance"], nearest.get(row["atom_id"], -1.0))
+        eligible = _eligible_ids(list(nearest), tenant_id, space, db, min_confidence)
+        if len(eligible) >= pool or len(rows) < limit or limit >= _KNN_MAX_K:
+            return sorted(
+                ((a, s) for a, s in nearest.items() if a in eligible), key=lambda p: -p[1]
+            )[:pool]
         limit = min(limit * _REFILL_FACTOR, _KNN_MAX_K)
 
 
@@ -450,15 +515,17 @@ def retrieve(
     attention — so that what is boosted is what was selected and nothing
     that was merely considered:
       1. Embed query
-      2. KNN search in vec_atoms per read_space (tenant + space partitioned),
-         merged by cosine distance, fused by Reciprocal Rank Fusion with a
-         BM25 search of the same spaces; pool size scales with the graph
+      2. KNN search per read_space (tenant + space partitioned) of every
+         atom's opening and of the later windows of long texts, merged by
+         similarity, fused by Reciprocal Rank Fusion with a BM25 search of
+         the same spaces; pool size scales with the graph
       3. 1-hop graph expansion via relation atoms within read_spaces,
          highest-standing endpoints first
       4. Score all candidates by salience (personality-weighted from
          write_space); expanded candidates are scored on their true stored
-         similarity, near-verbatim episode echoes of the query are damped,
-         and agent-authored atoms are discounted by source trust
+         similarity, raised by how much of the query's words they match,
+         near-verbatim episode echoes of the query are damped, and
+         agent-authored atoms are discounted by source trust
       5. Hand the ranked candidates to ``judge`` when one is given (the
          evidence reranker), cap near-duplicate episodes and reserve slots
          for relevant beliefs, then return top_k in the judge's order
@@ -532,7 +599,7 @@ def rank_candidates(
     if min_confidence is None:
         min_confidence = params["min_confidence_to_surface"]
 
-    entry_ids, knn_distances = _entry_points(
+    entry_ids, nearest, lexical = _entry_points(
         query, query_vec, tenant_id, read_spaces, db, min_confidence
     )
     if not entry_ids:
@@ -543,7 +610,7 @@ def rank_candidates(
         tenant_id, read_spaces, db, min_confidence,
     )
     results = _score(
-        rows, knn_distances, query_vec, word_set(query), db, embed_engine, params, damp_echoes
+        rows, nearest, lexical, query_vec, word_set(query), db, embed_engine, params, damp_echoes
     )
     results.sort(key=lambda r: r.salience, reverse=True)
     # The diversity cap and the cut to top_k run in ``select``: ranking is
@@ -573,50 +640,55 @@ def _ranking_params(db, tenant_id: str, write_space: str) -> dict[str, float]:
 def _entry_points(
     query: str, query_vec: list[float], tenant_id: str, read_spaces: list[str], db,
     min_confidence: float,
-) -> tuple[list[str], dict[str, float]]:
-    """The fused entry pool, best first, and the probe distance of every
-    atom the vector half found.
+) -> tuple[list[str], dict[str, float], dict[str, float]]:
+    """The fused entry pool, best first, how close every atom the vector half
+    found is, and the lexical match of every atom that half found.
 
     The vector and lexical searches run side by side and their ranked lists
     are fused, in a pool that scales with the graph.
     """
     graph_size = _graph_size(db, tenant_id, read_spaces)
     knn_pool = max(_KNN_POOL_MIN, min(_KNN_POOL_MAX, 4 * int(graph_size**0.5)))
-    knn_rows = _vector_entry_points(query_vec, tenant_id, read_spaces, db, knn_pool, min_confidence)
-    knn_ids = [r["atom_id"] for r in knn_rows]
-    knn_distances = {r["atom_id"]: r["distance"] for r in knn_rows}
+    nearest = _vector_entry_points(query_vec, tenant_id, read_spaces, db, knn_pool, min_confidence)
 
     # The lexical half. It earns its place on the queries the embedding gets
     # wrong: a fact stored in one language sits a long way from the question
     # that asks for it in another, while the proper nouns both of them carry
     # are byte-identical.
-    lexical_ids = _lexical_entry_points(
-        query, tenant_id, read_spaces, db, min(_FTS_POOL, knn_pool), min_confidence
+    lexical = _lexical_entry_points(
+        query, tenant_id, read_spaces, db, _LEXICAL_DEPTH, min_confidence
     )
-    return _rrf_fuse([knn_ids, lexical_ids], knn_pool), knn_distances
+    return _rrf_fuse([list(nearest), list(lexical)[:_FTS_POOL]], knn_pool), nearest, lexical
 
 
 def _vector_entry_points(
     query_vec: list[float], tenant_id: str, read_spaces: list[str], db, pool: int,
     min_confidence: float,
-) -> list:
-    """The nearest *pool* eligible atoms across the read spaces, ascending
-    distance.
+) -> dict[str, float]:
+    """The nearest *pool* eligible atoms across the read spaces and how close
+    each is, nearest first.
 
-    One probe per read_space (the space partition key only supports equality
-    during KNN), merged by ascending distance so no space can starve the
-    others out of the candidate budget.
+    One probe of the openings and one of the later windows per read space
+    (the space partition key only supports equality during KNN), merged on
+    similarity so no space can starve the others out of the candidate
+    budget. An atom both probes found stands at the better of the two.
     """
     # A query vector with no length is near nothing — vec0 gives every row
     # a NULL distance against it — so the lexical half searches alone.
     if not np.linalg.norm(query_vec) > 0.0:
-        return []
+        return {}
     vec_bytes = struct.pack(f"{len(query_vec)}f", *query_vec)
-    knn_rows: list = []
+    nearest: dict[str, float] = {}
     for space in read_spaces:
-        knn_rows.extend(_knn_entry_points(vec_bytes, tenant_id, space, db, pool, min_confidence))
-    knn_rows.sort(key=lambda r: r["distance"])
-    return knn_rows[:pool]
+        for probe, limit, wanted, weight in (
+            (_OPENINGS_SQL, pool, pool, 1.0),
+            (_WINDOWS_SQL, pool * 2, pool // 2, _WINDOW_WEIGHT),
+        ):
+            for atom_id, similarity in _knn_entry_points(
+                probe, limit, vec_bytes, tenant_id, space, db, wanted, min_confidence
+            ):
+                nearest[atom_id] = max(weight * similarity, nearest.get(atom_id, -1.0))
+    return dict(sorted(nearest.items(), key=lambda item: -item[1])[:pool])
 
 
 def _expand(
@@ -683,15 +755,18 @@ def _candidate_rows(
 
 
 def _score(
-    rows: list, knn_distances: dict[str, float], query_vec: list[float], query_tokens: set[str],
-    db, embed_engine, params: dict[str, float], damp_echoes: bool,
+    rows: list, nearest: dict[str, float], lexical: dict[str, float],
+    query_vec: list[float], query_tokens: set[str], db, embed_engine,
+    params: dict[str, float], damp_echoes: bool,
 ) -> list[RecallResult]:
     """Every candidate the query reaches, scored by salience, in row order."""
     query_array = np.asarray(query_vec, dtype=np.float32)
-    stored = _stored_vectors([r["id"] for r in rows if r["id"] not in knn_distances], db)
+    known = nearest | _stored_similarities(
+        [r["id"] for r in rows if r["id"] not in nearest], query_array, db
+    )
     results: list[RecallResult] = []
     for row in rows:
-        similarity, atom = _similarity(row, query_array, knn_distances, stored, embed_engine)
+        similarity, atom = _similarity(row, query_array, known, embed_engine)
         # A candidate the query does not reach is no result, and is dropped
         # before its row is turned into an atom — most of what a candidate
         # costs. The KNN probe returns its nearest neighbours however far they
@@ -705,7 +780,7 @@ def _score(
         # the natural way to name the one to drop).
         if damp_echoes and _restates_query(atom, similarity, query_vec, query_tokens, embed_engine):
             continue
-        salience = _salience(atom, similarity, params)
+        salience = _salience(atom, similarity, lexical.get(atom.id, 0.0), params)
         # A result with no salience is not a result, whatever weights the
         # personality carries.
         if salience <= 0.0:
@@ -715,33 +790,27 @@ def _score(
 
 
 def _similarity(
-    row, query_array: np.ndarray, knn_distances: dict[str, float],
-    stored: dict[str, np.ndarray], embed_engine,
+    row, query_array: np.ndarray, known: dict[str, float], embed_engine,
 ) -> tuple[float, Atom | None]:
     """The candidate's similarity to the query, with its atom when working
     the similarity out needed one (None otherwise).
 
-    Similarity comes from the probe's distance when the probe found the
-    candidate. One that entered through the graph or the lexical index is
-    scored on its real stored embedding — handing it similarity 0 lets a
-    sticky concept with no bearing on the query outrank the fact one edge
-    away from a hit. One stored with no vector at all (its encoder failed
+    Similarity comes from the probe when the probe found the candidate. One
+    that entered through the graph or the lexical index is scored on its real
+    stored vectors — handing it similarity 0 lets a sticky concept with no
+    bearing on the query outrank the fact one edge away from a hit. One stored with no vector at all (its encoder failed
     at write time, and the lexical index is how it got here) is embedded
     now: at similarity 0 it has no salience and is dropped, which made the
     fallback that kept the atom a fallback that kept it unreachable. The
     epoch files the vector for good.
     """
-    if row["id"] in knn_distances:
-        return max(0.0, 1.0 - knn_distances[row["id"]]), None
-    atom = None
-    vector = stored.get(row["id"])
-    if vector is None:
-        atom = atom_from_row(row)
-        vector = embed_engine.embed(embedding_text(atom))
-    return max(0.0, _cosine(query_array, vector)), atom
+    if row["id"] in known:
+        return max(0.0, known[row["id"]]), None
+    atom = atom_from_row(row)
+    return max(0.0, _cosine(query_array, embed_engine.embed(embedding_text(atom)))), atom
 
 
-def _salience(atom, similarity: float, params: dict[str, float]) -> float:
+def _salience(atom, similarity: float, lexical_match: float, params: dict[str, float]) -> float:
     """The candidate's salience under the write space's weights.
 
     The engine already trusts agent-authored content less at decay and
@@ -763,6 +832,7 @@ def _salience(atom, similarity: float, params: dict[str, float]) -> float:
     agent = atom.metadata.get("source") == "agent"
     return compute_salience(
         similarity=similarity,
+        lexical_match=lexical_match,
         sti=atom.attention.sti,
         confidence=atom.truth.confidence,
         lti=atom.attention.lti,
@@ -827,16 +897,11 @@ def find_warnings(
     )
     if not rows:
         return []
-    query_vec = embed_engine.embed(query)
-    stored = _stored_vectors([r["id"] for r in rows], db)
+    query_array = np.asarray(embed_engine.embed(query), dtype=np.float32)
+    known = _stored_similarities([r["id"] for r in rows], query_array, db)
     found: list[RecallResult] = []
     for row in rows:
-        atom = None
-        vector = stored.get(row["id"])
-        if vector is None:
-            atom = atom_from_row(row)
-            vector = embed_engine.embed(embedding_text(atom))
-        similarity = _cosine(query_vec, vector)
+        similarity, atom = _similarity(row, query_array, known, embed_engine)
         if similarity >= min_similarity:
             atom = atom or atom_from_row(row)
             found.append(RecallResult(atom=atom, salience=similarity, similarity=similarity))

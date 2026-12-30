@@ -48,6 +48,9 @@ class _TableEmbedder:
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
         return [self.embed(t) for t in texts]
 
+    def embed_passage(self, text: str) -> list[list[float]]:
+        return [self.embed(text)]
+
 
 @pytest.fixture
 def mem(tmp_path):
@@ -155,7 +158,24 @@ def test_a_lexical_query_term_finds_the_word_it_names(table_mem, stored, query):
     atom_id = _add(table_mem, stored, 0.1)
     _add(table_mem, "an unrelated note about the weather", 0.1)
     hits = _lexical_entry_points(query, "t", ["s"], table_mem.db, 10, 0.0)
-    assert hits == [atom_id]
+    assert list(hits) == [atom_id]
+
+
+def test_the_memory_that_spells_the_name_outranks_a_nearer_neighbour(table_mem):
+    """Two texts of one topic sit at nearly the same distance, and BM25 only
+    decided which atoms were considered: the one naming what was asked for
+    ranked below the neighbour the encoder happened to place closer. Common
+    words are no such evidence, however many of them a memory shares."""
+    for n in range(20):
+        _add(table_mem, f"the note about the weather, number {n}", 0.1)
+    named = _add(table_mem, "Esmeralda moved to Lisbon", 0.70)
+    nearer = _add(table_mem, "she moved to another town", 0.75)
+    chatter = _add(table_mem, "the thing about the other thing", 0.74)
+    table_mem.embed.table["what is the news about Esmeralda"] = QUERY
+
+    ranked = [r.atom.id for r in table_mem.recall("what is the news about Esmeralda", top_k=3)]
+
+    assert ranked == [named, nearer, chatter]
 
 
 # ── selection: the judge's order and the belief reserve ──────────────────────
@@ -281,14 +301,14 @@ def test_a_recall_costs_the_same_statements_however_many_candidates_it_scores(ta
     results = recall()
 
     assert len(results) == 60
-    assert not [s for s in statements if "COUNT(*)" in s or "WHERE rowid = ?" in s]
-    assert len(statements) <= 10
+    assert not [s for s in statements if "COUNT(*) AS n FROM atoms " in s or "WHERE rowid = ?" in s]
+    assert len(statements) <= 12
 
 
 def test_the_knn_refill_never_asks_for_more_than_sqlite_vec_returns():
     """A space whose nearest neighbours were all sunk widened its probe by 4x
     up to the space size, and sqlite-vec refuses any k over 4096."""
-    from smrti.retrieval.fan_out import _knn_entry_points
+    from smrti.retrieval.fan_out import _OPENINGS_SQL, _knn_entry_points
 
     class AllSunk:
         fts_enabled = False
@@ -303,7 +323,7 @@ def test_the_knn_refill_never_asks_for_more_than_sqlite_vec_returns():
             return [{"atom_id": f"a{n}", "distance": n / 10_000} for n in range(params[-1])]
 
     db = AllSunk()
-    assert _knn_entry_points(b"", "t", "s", db, 50, 0.1) == []
+    assert _knn_entry_points(_OPENINGS_SQL, 50, b"", "t", "s", db, 50, 0.1) == []
     assert max(db.asked) == 4096
 
 

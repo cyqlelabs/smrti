@@ -38,6 +38,7 @@ def mem(db_path):
 class _StubModel:
     def __init__(self, model_name=None, **kwargs):
         self.model_name = model_name
+        self.model = MagicMock()  # the runtime under it, which holds the tokenizer
         self.seen: list[list[str]] = []
 
     def embed(self, texts, **kwargs):

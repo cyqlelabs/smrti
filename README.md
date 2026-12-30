@@ -124,6 +124,8 @@ smrti stop rest        # stop one mode (rest, viz, proxy, town, decisions); --po
 
 Embeds and stores text as a typed atom (episode, concept, belief, or goal) with a truth value, attention weight, and valence.
 
+- Text longer than the embedding model reads at once (128 tokens) is embedded in overlapping windows, up to 32, so a fact at the end of a long message is found.
+- Credentials with a recognizable format (private keys, JSON web tokens, URL passwords, and the keys of vendors such as AWS, GitHub, OpenAI, Anthropic, Stripe, Slack and Google) are masked before anything is stored, embedded or sent to the extraction model. A secret with no format of its own, such as a plain password, is stored as written.
 - `valence` unset is estimated from the text. Set it yourself and the memory is a deliberate report, the only kind recall can raise to a behavioral constraint. `intensity` is how strongly the tone is felt; unset, it is `|valence|`.
 - `type="belief"` is `believe()`: a belief starts at confidence 0.3 and earns more through evidence. Asserted at probability ≥ 0.95 it is permanent and exempt from decay. The `evidence` reason is filed on the evidence log at weight 0, since the assertion already counts it; `evidence(atom_id)` lists it.
 - In the server modes, relative dates are resolved to the day against the write time ("the session is tomorrow" still names a day next week). A week ("next week", "in two weeks"), a month, a year, an ambiguous numeric date (12/03/1990), or a duration with no direction ("two weeks") is left as written.
@@ -135,10 +137,10 @@ Embeds and stores text as a typed atom (episode, concept, belief, or goal) with 
 Runs a vector KNN and a BM25 search over the read spaces, fuses them by Reciprocal Rank Fusion, expands one hop through the graph, and ranks by salience:
 
 ```
-S = similarity × ( w_sim + w_sti × sti + w_conf × confidence + w_lti × lti + w_val × |valence| × intensity )
+S = similarity × ( w_sim + w_sti × sti + w_conf × confidence + w_lti × lti + w_val × |valence| × intensity ) × ( 1 + keyword match )
 ```
 
-Similarity multiplies the standing terms, so a memory unrelated to the question (cosine at or below zero) never ranks, and standing reorders the related ones. On top of that:
+Similarity multiplies the standing terms, so a memory unrelated to the question (cosine at or below zero) never ranks, and standing reorders the related ones. The keyword match, from 0 to 1, is how much of the question's rare words the memory spells out, so the memory that names the right person or number beats its neighbors on the same topic. On top of that:
 
 - When valence < −0.5, weight shifts from STI to valence, so an old error keeps its standing against recent trivia (it does not always rank first; a stated warning reaches the agent through its own search). Valence terms read the tone a memory was written with, not the mood it has absorbed.
 - An episode that restates the query is dropped: its word overlap with the query must reach 80% of the larger of the two word sets (50% when either side has under three words) and its own text, re-embedded, must reach a cosine of 0.9 with the query. An answer that shares the question's words, like "My sister's name is Laura." for "What is my sister's name?", is kept.
@@ -154,6 +156,8 @@ Two lookups reach past the ranked list. `find_warnings(query)` returns up to thr
 ### `forget()`
 
 Stops memories from surfacing. They are excluded from every recall, no consolidation lifts them back, and the next epoch may prune them. Forgetting is final, so a query forgets only clear matches: up to `top_k` (5) results in the write space whose similarity to the query is at least `min_similarity` (0.35) and within 85% of the best match's — never simply the nearest ones. Quoting a memory back finds it. To forget an exact set, recall first and pass the ids: `mem.forget(atom_ids=[...])` (also `atom_ids` on the MCP tool and `POST /forget`). A forgotten memory's pending evidence is retired and its attention set to zero.
+
+An agent cannot bring a forgotten memory back by repeating it: a write with `source="agent"` and the same text, whatever its case or spacing, stores nothing (`remember` and `believe` return `""`, and the MCP tool answers `"status": "forgotten"`). The user saying it again stores it as new. The database keeps only a hash of the forgotten text for this, and memories forgotten in 0.23.1 or earlier have none.
 
 By default the concepts and claims extracted from a forgotten episode stay. `mem.forget(..., cascade=True)` (also `cascade` on the MCP tool and `POST /forget`) also deletes each claim edge whose recorded source episodes are all forgotten, and forgets each concept that no remaining episode mentions and no surviving claim names, in one transaction. A claim extracted by an earlier release recorded no episodes and is kept. Cascade touches the write space only.
 
@@ -532,7 +536,7 @@ flowchart TB
     CORE --> SQL
 ```
 
-**Retrieval:** embed the query → vector + BM25 search, fused → 1-hop graph expansion → salience ranking → evidence judgement (the `rerank` task, off by default) → diversity cap → top-k → access boost on what was returned. Stated warnings are looked up apart from that list. **Consolidation:** the epoch steps under [`reflect()`](#reflect).
+**Retrieval:** embed the query → vector + BM25 search, fused → 1-hop graph expansion → salience ranking, raised by the keyword match → evidence judgement (the `rerank` task, off by default) → diversity cap → top-k → access boost on what was returned. Stated warnings are looked up apart from that list. **Consolidation:** the epoch steps under [`reflect()`](#reflect).
 
 ## Data Model
 
@@ -570,15 +574,15 @@ pytest tests/ -v
 
 Two harnesses in `bench/` ingest a published dataset as episodes and answer its questions through `recall`. Retrieval and answering are scored separately, so a strong answering model cannot hide a retrieval regression.
 
-**Retrieval** (2026-11-25): [LongMemEval-S](https://github.com/xiaowu0162/LongMemEval), 40 questions taken one per ability in turn · extraction off · no consolidation epochs · `deterministic` preset · decisions off.
+**Retrieval** (2026-12-30): [LongMemEval-S](https://github.com/xiaowu0162/LongMemEval), 40 questions taken one per ability in turn · extraction off · no consolidation epochs · `deterministic` preset · decisions off.
 
 | `top_k` | Hit rate | Evidence recall | Session hit rate |
 | ------- | -------- | --------------- | ---------------- |
-| 5 | **0.775** | 0.634 | 0.950 |
-| 10 (proxy, MCP and Python default) | **0.825** | 0.737 | 0.975 |
-| 50 | **0.950** | 0.928 | 1.000 |
+| 5 | **0.825** | 0.692 | 0.950 |
+| 10 (proxy, MCP and Python default) | **0.875** | 0.803 | 1.000 |
+| 50 | **0.950** | 0.937 | 1.000 |
 
-0.23.1 embeds an episode's text once instead of embedding its opening twice. That raised `top_k=5` from 0.675 and `top_k=10` from 0.775, and cost one temporal-reasoning question at 50 (0.975 before).
+The keyword match and the windows over long texts raised `top_k=5` from 0.775 and `top_k=10` from 0.825. On 279 further questions, kept out of tuning, the hit rate rose from 0.803 to 0.864 at 5 and from 0.875 to 0.914 at 10. With each answer moved to the end of a long unrelated message, it rose from 0.032 to 0.659 at 5.
 
 **Answers** (2026-08-26, older ranking formula; re-run before comparing with the current engine): `top_k=50` · gemini-3.7-flash answering and judging · otherwise the same config.
 
@@ -588,7 +592,7 @@ Two harnesses in `bench/` ingest a published dataset as episodes and answer its 
 | [HaluMem](https://huggingface.co/datasets/IAAR-Shanghai/HaluMem) | 3 personas, 180 questions | **0.517** correct | hallucination 0.394 · omission 0.089 |
 
 - **Strong** (August answer run). Every temporal-reasoning and assistant's-own-words question was answered correctly at `top_k=50`. On HaluMem's memory-boundary questions (things the user never said), smrti answered 97% correctly and invented something 2.9% of the time.
-- **Weak.** At `top_k=10`, 7 of 40 questions retrieve none of their annotated evidence (9 at `top_k=5`, where only 2 of 6 assistant's-own-words questions hit). HaluMem's synthesis categories hallucinated heavily (dynamic update 71%, multi-hop inference 63%, generalization 62%), and smrti rarely declined to answer: 8.9% omission, against 17–35% for published systems.
+- **Weak.** At `top_k=10`, 5 of 40 questions retrieve none of their annotated evidence (7 at `top_k=5`); 2 of the 7 preference questions miss at both. HaluMem's synthesis categories hallucinated heavily (dynamic update 71%, multi-hop inference 63%, generalization 62%), and smrti rarely declined to answer: 8.9% omission, against 17–35% for published systems.
 - **Unmeasured.** The entity graph (about 1.25 s and one LLM call per turn) and consolidation epochs. HaluMem's memory-extraction and memory-update tasks are not implemented.
 
 ```bash
@@ -611,7 +615,7 @@ An existing database is upgraded the first time a newer version opens it. Migrat
 | Deletes the `associated` edges at confidence ≤ 0.2 out of person atoms: the hubs the old healing step drew, plus association discovery's own edges, which discovery redraws on its next tenth epoch | Once per database, recorded as `repair_hub_edges` in `smrti_meta` | Only if no `.pre-migration.bak` exists yet |
 | Rebuilds the tone of entities extracted by earlier versions, and sinks memories forgotten before this version so the pruner can remove them | Every open, on rows still in the old shape | Only if no `.pre-migration.bak` exists yet |
 
-0.23.1 embeds an episode's text once; earlier versions embedded its first 100 characters twice. A file written before 0.23.1 is re-embedded gradually: opening it records a progress marker per space in `smrti_meta` and changes no row, and each consolidation epoch of that space re-embeds its next 256 atoms until none is left. A space that never runs an epoch, such as one read only as an overlay, keeps its old vectors; recall works throughout, on a mix of old and new ones. Stop every process running an older version before 0.23.1 first opens the file: vectors an older process writes after that are never re-embedded.
+Two changes reach the stored vectors: since 0.23.1 an episode's text is embedded once, where earlier versions embedded its first 100 characters twice, and since 0.24.0 the later windows of a long text are embedded too. An older file is re-embedded gradually: opening it records a progress marker per space in `smrti_meta` and changes no row, and each consolidation epoch of that space re-embeds its next 128 atoms until none is left. A space that never runs an epoch, such as one read only as an overlay, keeps its old vectors; recall works throughout, on a mix of old and new ones. Stop every process running an older version before 0.24.0 first opens the file: vectors an older process writes after that are never re-embedded. Credentials stored by 0.23.1 or earlier are not masked retroactively.
 
 A schema migration (a column added to an existing table, or the vector index rebuilt) writes `<db>.pre-migration.bak` before it runs, replacing an older one; a data repair never replaces an existing snapshot, so the file a downgrade needs survives. Restore that file to downgrade. Bridge spaces an older epoch created on its own (`a_x_b`) are left in place; remove one with `DELETE /spaces/current?space=a_x_b`.
 

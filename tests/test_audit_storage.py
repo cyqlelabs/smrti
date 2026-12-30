@@ -30,6 +30,9 @@ class _Stub:
     def embed(self, text):
         return [1.0] + [0.0] * 383
 
+    def embed_passage(self, text):
+        return [self.embed(text)]
+
 
 def _plan(conn, sql, params):
     return " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params))

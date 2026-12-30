@@ -12,7 +12,9 @@ When calling this tool, you MUST:
 - Include emotional valence when sentiment is expressed (-1.0 to 1.0)
 - Use negative valence (-0.5 to -1.0) for errors, failures, and things to avoid
 
-Use type=belief with an evidence string to assert a probabilistic fact (starts with lower initial confidence, builds through evidence). The system extracts entities, assigns truth values, and links to existing knowledge.""",
+Use type=belief with an evidence string to assert a probabilistic fact (starts with lower initial confidence, builds through evidence). The system extracts entities, assigns truth values, and links to existing knowledge.
+
+Status `forgotten` means the user had this memory forgotten and your own (`source=agent`) copy of it was not stored: do not rephrase it to store it again.""",
         "inputSchema": {
             "type": "object",
             "properties": {

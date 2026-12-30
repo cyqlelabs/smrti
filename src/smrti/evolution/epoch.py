@@ -72,9 +72,10 @@ _STRUCTURAL = ", ".join(f"'{relation}'" for relation in STRUCTURAL_RELATIONS)
 _ID_CHUNK = 400
 
 # How many atoms one epoch re-embeds while a space still holds vectors in
-# an older format (see ``_reembed``): seconds of encoding on a slow CPU,
-# well inside one phase's lease.
-_REEMBED_BATCH = 256
+# an older format (see ``_reembed``): about five seconds of encoding for
+# chat-length texts on a desktop CPU, well inside one phase's lease on one
+# ten times slower.
+_REEMBED_BATCH = 128
 
 _FORGOTTEN_BRIDGE = (
     f"({ATOM_FORGOTTEN} AND (CASE WHEN json_valid(metadata) "
@@ -227,7 +228,7 @@ def _repair_vectors(tenant_id: str, space: str, db, embed_engine) -> None:
     for row in rows:
         atom = atom_from_row(row)
         try:
-            atomspace.file_vectors([(atom, list(embed_engine.embed(embedding_text(atom))))])
+            atomspace.file_vectors([(atom, embed_engine.embed_passage(embedding_text(atom)))])
         except Exception:
             logger.warning(
                 "vector repair stopped at atom %s in tenant=%s space=%s; "
@@ -259,9 +260,8 @@ def _reembed(tenant_id: str, space: str, db, embed_engine) -> None:
     atoms = [atom_from_row(row) for row in rows]
     try:
         if atoms:
-            vectors = embed_engine.embed_batch([embedding_text(atom) for atom in atoms])
             AtomSpace(db, embed_engine).file_vectors(
-                [(atom, list(vector)) for atom, vector in zip(atoms, vectors)]
+                [(atom, embed_engine.embed_passage(embedding_text(atom))) for atom in atoms]
             )
         if len(atoms) < _REEMBED_BATCH:
             db.execute("DELETE FROM smrti_meta WHERE key = ?", (key,))

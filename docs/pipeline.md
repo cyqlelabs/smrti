@@ -23,6 +23,7 @@ flowchart TD
 
     subgraph RECEIVE ["  ① Receive  "]
         GATE["🔌 Interface\nMCP · REST · Proxy"]
+        MASK["🔒 Secret Masking\nKeys and tokens cut\nto their prefix"]
         SENTIMENT["💜 Emotional Tone\nAuto-detected valence & intensity\na speaker's mood is damped"]
         WHEN["🗓️ Temporal Resolution\n'mañana' → 2026-08-27\nresolved against the write time"]
     end
@@ -53,11 +54,11 @@ flowchart TD
     end
 
     subgraph RETRIEVE ["  ⑤ Recall  "]
-        KNN["🔎 Semantic Search\nVector similarity\nacross all memories"]
+        KNN["🔎 Semantic Search\nVector similarity over every\nmemory, long ones in windows"]
         BM25["🔤 Lexical Search\nBM25 over the words\nthemselves · any language"]
         FUSE["⚖️ Rank Fusion\nReciprocal Rank Fusion\npicks the candidate pool"]
         EXPAND["🌐 Graph Expansion\nFollow relation edges\nto related concepts"]
-        SALIENCE["🏆 Salience Ranking\nSimilarity · Attention\nConfidence · Valence"]
+        SALIENCE["🏆 Salience Ranking\nSimilarity · Keyword match\nAttention · Confidence · Valence"]
         JUDGE["⚖️ Evidence Judgement\nlocal model · off by default\nanswers? links? superseded? contradicts?"]
         DIVERSE["🎛️ Diversity Cap\nRepeats from one moment\nyield to other evidence"]
     end
@@ -71,7 +72,8 @@ flowchart TD
     RESPOND(["✨ Memory-Enriched Response\nBehavioral constraints injected first\nContext woven into the answer"])
 
     USER --> GATE
-    GATE --> WHEN
+    GATE --> MASK
+    MASK --> WHEN
     WHEN --> SENTIMENT
     SENTIMENT --> NER
     NER --> RESOLVE
@@ -102,7 +104,7 @@ flowchart TD
     classDef respondNode fill:#312e81,stroke:#818cf8,stroke-width:2px,color:#e0e7ff,rx:20
 
     class USER userNode
-    class GATE,SENTIMENT,WHEN receiveNode
+    class GATE,MASK,SENTIMENT,WHEN receiveNode
     class NER,RESOLVE,CLAIMS,CONTEXT understandNode
     class ATOMS,TV,AV,VAL,EDGES storeNode
     class REVISE,DECAY,PROPAGATE,HEAL,PROMOTE,CONTRADICT,PRUNE evolveNode

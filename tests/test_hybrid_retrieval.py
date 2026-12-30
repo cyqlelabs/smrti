@@ -38,7 +38,7 @@ def _fts_rows(mem) -> list[sqlite3.Row]:
 
 
 def _lexical(mem, query: str, limit: int = 50) -> list[str]:
-    return _lexical_entry_points(query, mem.tenant_id, [mem.write_space], mem.db, limit, 0.0)
+    return list(_lexical_entry_points(query, mem.tenant_id, [mem.write_space], mem.db, limit, 0.0))
 
 
 # ── index maintenance ────────────────────────────────────────────────────────
@@ -395,17 +395,18 @@ def test_only_the_lexical_head_joins_the_fused_pool(mem, monkeypatch):
     """
     import smrti.retrieval.fan_out as fan_out
 
-    seen = {}
-    real = fan_out._lexical_entry_points
+    fused = []
+    real = fan_out._rrf_fuse
 
-    def spy(query, tenant_id, read_spaces, db, limit, min_confidence):
-        seen["limit"] = limit
-        return real(query, tenant_id, read_spaces, db, limit, min_confidence)
+    def spy(ranked_lists, limit):
+        fused.append(ranked_lists)
+        return real(ranked_lists, limit)
 
-    monkeypatch.setattr(fan_out, "_lexical_entry_points", spy)
+    monkeypatch.setattr(fan_out, "_rrf_fuse", spy)
     for n in range(60):
         mem.remember(f"note number {n} about the garden")
 
-    mem.recall("Esmeralda", top_k=50, min_confidence=0.0)
+    mem.recall("garden", top_k=50, min_confidence=0.0)
 
-    assert seen["limit"] == fan_out._FTS_POOL
+    assert len(_lexical(mem, "garden")) == 50
+    assert [len(lexical) for _, lexical in fused] == [fan_out._FTS_POOL]

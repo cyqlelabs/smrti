@@ -6,12 +6,14 @@ import logging
 import os
 import queue
 import sqlite3
+import struct
 import threading
 from contextlib import contextmanager
 from typing import Any
 
 import sqlite_vec
 
+from smrti.core.embed import ONE_WINDOW_CHARS
 from smrti.core.models import STRUCTURAL_RELATIONS
 from smrti.core.provenance import ATOM_FORGOTTEN, CRITICAL_WARNING_SQL
 from smrti.retrieval.text import lexical_text
@@ -66,6 +68,27 @@ _VEC_SCHEMA_SQL = """CREATE VIRTUAL TABLE IF NOT EXISTS vec_atoms USING vec0(
     +label      TEXT
 )"""
 
+# The windows of a text longer than the encoder reads, after its first: the
+# opening's vector is the atom's row in ``vec_atoms``, and everything that
+# wants one vector per atom reads only that. ``atom_windows`` says whose each
+# is, since a vec0 table can be searched by rowid alone, and deleting a row
+# there deletes the vector.
+_WINDOWS_SCHEMA_SQL = """CREATE VIRTUAL TABLE IF NOT EXISTS vec_windows USING vec0(
+    embedding   float[384] distance_metric=cosine,
+    tenant_id   TEXT partition key,
+    space       TEXT partition key
+);
+CREATE TABLE IF NOT EXISTS atom_windows (id INTEGER PRIMARY KEY, atom_id TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_atom_windows_atom ON atom_windows(atom_id)"""
+
+# A trigger, because vec0 answers ``rowid IN (...)`` with a scan of every
+# vector: deleting one atom's windows that way took 23 ms at 57,000 windows,
+# and row by row it takes 0.03. Temporary, on the one connection that writes:
+# kept in the file it would name a module that a connection without
+# sqlite-vec cannot load, and every ALTER TABLE there would fail on it.
+_WINDOWS_TRIGGER_SQL = """CREATE TEMP TRIGGER atom_windows_delete
+AFTER DELETE ON main.atom_windows BEGIN DELETE FROM vec_windows WHERE rowid = OLD.id; END"""
+
 # Lexical half of retrieval. Embedding distance answers "is this about the same
 # thing"; it does not answer "does this text contain this word", and the two
 # fail apart: a belief stored in one language scores well below a same-language
@@ -96,16 +119,17 @@ _FTS_FORMAT = "2"
 # and then the whole content, so the opening of every such atom twice
 # (``atomspace.embedding_text``). The two vectors of one atom sit at a median
 # 0.96 cosine and 0.87 at the fifth percentile, too far apart to mix in one
-# index, but re-embedding a whole file on open would stall it for minutes.
-# So a file written in version 1 gets a progress key per space that holds
-# such atoms (``reembed_key``), and each epoch of the space re-embeds the
-# next batch of them until the key is gone.
-_VECTOR_FORMAT = "2"
+# index. Version 3 adds the windows of a long text, which earlier versions
+# never embedded. Re-embedding a whole file on open would stall it for
+# minutes, so a file written in an older version gets a progress key per
+# space that holds atoms either change reaches (``reembed_key``), and each
+# epoch of the space re-embeds the next batch of them until the key is gone.
+_VECTOR_FORMAT = "3"
 
-# The atoms whose embedding text version 2 changed: those whose label is a
-# prefix of their content. The others embed the same text in both versions.
+# Those atoms: a label that is a prefix of the content, or a long content.
 REEMBED_CANDIDATE_SQL = f"""type != 'relation' AND length(content) > 0
-    AND substr(content, 1, length(label)) = label AND NOT {ATOM_FORGOTTEN}"""
+    AND (substr(content, 1, length(label)) = label OR length(content) > {ONE_WINDOW_CHARS})
+    AND NOT {ATOM_FORGOTTEN}"""
 
 
 def reembed_key(tenant_id: str, space: str) -> str:
@@ -169,16 +193,29 @@ VEC_INSERT_SQL = (
 )
 
 
-def vec_insert(atom_id: str, embedding: bytes, tenant_id: str, space: str, label: str) -> tuple:
-    """The statement that files an atom's vector under its stable rowid."""
-    return (
-        VEC_INSERT_SQL,
-        (stable_rowid(atom_id), atom_id, embedding, tenant_id, space, label),
-    )
+def vec_insert(
+    atom_id: str, vectors: list[list[float]], tenant_id: str, space: str, label: str
+) -> list[tuple]:
+    """The statements that file an atom's vectors: the first under its stable
+    rowid, and each later one as a window."""
+    opening, *later = (struct.pack(f"{len(vector)}f", *vector) for vector in vectors)
+    statements = [
+        (VEC_INSERT_SQL, (stable_rowid(atom_id), atom_id, opening, tenant_id, space, label))
+    ]
+    for n, window in enumerate(later, start=1):
+        rowid = stable_rowid(f"{atom_id} {n}")
+        statements += [
+            ("INSERT INTO atom_windows (id, atom_id) VALUES (?, ?)", (rowid, atom_id)),
+            (
+                "INSERT INTO vec_windows (rowid, embedding, tenant_id, space) VALUES (?, ?, ?, ?)",
+                (rowid, window, tenant_id, space),
+            ),
+        ]
+    return statements
 
 
 def vec_delete(atom_ids: list[str]) -> list[tuple]:
-    """Statements removing atoms from the vector index, by rowid."""
+    """Statements removing atoms, and their windows, from the vector index."""
     if not atom_ids:
         return []
     ph = ",".join("?" * len(atom_ids))
@@ -186,7 +223,8 @@ def vec_delete(atom_ids: list[str]) -> list[tuple]:
         (
             f"DELETE FROM vec_atoms WHERE rowid IN ({ph})",
             tuple(stable_rowid(a) for a in atom_ids),
-        )
+        ),
+        (f"DELETE FROM atom_windows WHERE atom_id IN ({ph})", tuple(atom_ids)),
     ]
 
 
@@ -256,6 +294,7 @@ CREATE INDEX IF NOT EXISTS idx_atoms_forgotten ON atoms(tenant_id, space, type, 
     WHERE {ATOM_FORGOTTEN};
 
 {_VEC_SCHEMA_SQL};
+{_WINDOWS_SCHEMA_SQL};
 
 CREATE TABLE IF NOT EXISTS evidence (
     id                   TEXT PRIMARY KEY,
@@ -331,6 +370,14 @@ CREATE TABLE IF NOT EXISTS epoch_lease (
     completed_at    TEXT,
     PRIMARY KEY (tenant_id, space)
 );
+
+-- What forget() leaves behind, see ``core.tombstones``.
+CREATE TABLE IF NOT EXISTS forgotten_texts (
+    tenant_id   TEXT NOT NULL,
+    space       TEXT NOT NULL,
+    text_hash   TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, space, text_hash)
+) WITHOUT ROWID;
 """
 
 _READ_POOL_SIZE = 4
@@ -400,6 +447,7 @@ class Database:
                 stmt = statement.strip()
                 if stmt:
                     self._write_conn.execute(stmt)
+            self._write_conn.execute(_WINDOWS_TRIGGER_SQL)
             self._write_conn.commit()
             self._migrate_evidence_columns()
             self._init_atoms_fts()
@@ -432,7 +480,7 @@ class Database:
                     f"SELECT DISTINCT tenant_id, space FROM atoms WHERE {REEMBED_CANDIDATE_SQL}"
                 ).fetchall()
                 conn.executemany(
-                    "INSERT OR IGNORE INTO smrti_meta (key, value) VALUES (?, '')",
+                    "INSERT OR REPLACE INTO smrti_meta (key, value) VALUES (?, '')",
                     [(reembed_key(r["tenant_id"], r["space"]),) for r in spaces],
                 )
                 conn.execute(

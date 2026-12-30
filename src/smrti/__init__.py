@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -30,11 +31,14 @@ from smrti.core.models import (
     atom_from_row,
 )
 from smrti.core.provenance import (
+    ATOM_FORGOTTEN,
     ATOM_METADATA_JSON,
     SOURCE_AGENT,
     SOURCE_USER,
     VALENCE_STATED,
 )
+from smrti.core.redact import mask_secrets
+from smrti.core.tombstones import mark_statements, refuses
 from smrti.decisions import DecisionEngine, get_decisions
 from smrti.decisions.extraction import TONE_DECISION, judge_tone
 from smrti.decisions.retrieval import make_judge
@@ -219,6 +223,7 @@ class Smrti:
         valence: float | None = None,
         intensity: float | None = None,
         metadata: dict | None = None,
+        unless_stored: bool = False,
     ) -> str:
         """Store *content* as an atom of the given type.
 
@@ -231,6 +236,14 @@ class Smrti:
         ``intensity`` is how strongly the tone is felt, independent of its
         sign; left unset it is ``|valence|``, which is all the engine can read
         from a bare number.
+
+        Credentials are masked first (:func:`smrti.core.redact.mask_secrets`),
+        so no form of the text that is stored, embedded or read by a model
+        holds one. Returns the atom id, or "" when nothing was stored: the
+        content matches an ignore pattern, an agent is repeating what was
+        forgotten here (:mod:`smrti.core.tombstones`), or, with
+        ``unless_stored``, the space already remembers an episode with this
+        exact text.
         """
         if self.is_ignored(content):
             return ""
@@ -245,10 +258,13 @@ class Smrti:
                 metadata=meta,
             )
         self._note_activity()
-        content, temporal = self._resolve_deixis(content)
-        valence, stated, tone = self._resolve_valence(
-            content, valence, source=(metadata or {}).get("source", SOURCE_USER), kind=type
-        )
+        source = (metadata or {}).get("source", SOURCE_USER)
+        content, temporal = self._resolve_deixis(mask_secrets(content))
+        if unless_stored and self._is_stored(content):
+            return ""
+        if refuses(self.db, content, self.tenant_id, self.write_space, source):
+            return ""
+        valence, stated, tone = self._resolve_valence(content, valence, source=source, kind=type)
         atom = Atom(
             type=AtomType(type),
             label=content[:100],
@@ -267,6 +283,15 @@ class Smrti:
             ),
         )
         return self.atomspace.add_atom(atom)
+
+    def _is_stored(self, content: str) -> bool:
+        """Whether the write space remembers an episode with exactly this text."""
+        return self.db.fetchone(
+            f"""SELECT 1 FROM atoms
+                WHERE tenant_id = ? AND space = ? AND type = 'episode'
+                  AND content_hash = ? AND NOT {ATOM_FORGOTTEN}""",
+            (self.tenant_id, self.write_space, hashlib.sha256(content.encode()).hexdigest()),
+        ) is not None
 
     def _resolve_deixis(self, content: str) -> tuple[str, list[dict]]:
         """Annotate relative dates in *content* and return what they resolved to.
@@ -439,9 +464,13 @@ class Smrti:
         ``evidence`` is why the caller believes it. It is recorded on the
         evidence row, so the log holds the observation and not only the fact
         that one was made, and the atom's provenance can be listed later
-        through :meth:`evidence`.
+        through :meth:`evidence`. Credentials are masked in both, and "" is
+        returned when *source* is an agent repeating what was forgotten here.
         """
         self._note_activity()
+        statement, temporal = self._resolve_deixis(mask_secrets(statement))
+        if refuses(self.db, statement, self.tenant_id, self.write_space, source):
+            return ""
         # A permanent assertion is born certain. Starting it at the ordinary
         # belief confidence leaves a fact the caller stated as settled ranked
         # below the conversational froth stored beside it, which reads to the
@@ -451,7 +480,6 @@ class Smrti:
             if probability >= PERMANENT_PROBABILITY
             else INITIAL_CONFIDENCE["belief"]
         )
-        statement, temporal = self._resolve_deixis(statement)
         valence, stated, tone = self._resolve_valence(
             statement, valence, source=source, kind=AtomType.BELIEF.value
         )
@@ -479,7 +507,7 @@ class Smrti:
                 atom_id=atom_id,
                 observed_probability=probability,
                 weight=0.0,
-                text=evidence,
+                text=mask_secrets(evidence),
                 source=source,
                 tenant_id=self.tenant_id,
                 space=self.write_space,
@@ -629,9 +657,12 @@ class Smrti:
             if cascade
             else ([], [])
         )
-        # Built before the transaction: it reads the surfacing floor, and a
-        # read inside the write transaction waits on its own lock in memory.
-        statements = self._sink_statements(matches + concepts)
+        # Built before the transaction: they read the surfacing floor and the
+        # texts, and a read inside the write transaction waits on its own lock
+        # in memory.
+        statements = self._sink_statements(matches + concepts) + mark_statements(
+            self._stated_texts(matches + concepts + claims), self.tenant_id, self.write_space
+        )
         with self.db.transaction() as conn:
             for statement, params in statements:
                 conn.execute(statement, params)
@@ -646,6 +677,28 @@ class Smrti:
             + [label for _, label in claims]
             + [label for _, label in concepts]
         )
+
+    def _stated_texts(self, atoms: list[tuple[str, str]]) -> list[str]:
+        """What each ``(id, label)`` states: its text, or a claim edge's subject,
+        predicate and object. An extracted entity states nothing — its name
+        is as free to be mentioned after a forget as before."""
+        texts: list[str] = []
+        for start in range(0, len(atoms), 400):
+            chunk = [atom_id for atom_id, _ in atoms[start : start + 400]]
+            texts += [
+                row["text"]
+                for row in self.db.fetchall(
+                    f"""SELECT COALESCE(s.label || ' ' || a.relation || ' ' || t.label,
+                                        a.content, a.label) AS text
+                        FROM atoms a
+                        LEFT JOIN atoms s ON s.id = a.source_id
+                        LEFT JOIN atoms t ON t.id = a.target_id
+                        WHERE a.id IN ({", ".join("?" for _ in chunk)})
+                          AND NOT (a.type = 'concept' AND a.content IS NULL)""",
+                    tuple(chunk),
+                )
+            ]
+        return texts
 
     def _sink_statements(self, matches: list[tuple[str, str]]) -> list[tuple]:
         """Sink, stamp and unindex each ``(id, label)`` in the write space, zero
@@ -741,7 +794,8 @@ class Smrti:
         }
 
     def clear_space(self) -> int:
-        """Hard-delete all atoms, evidence, and aliases in write_space. Returns deleted atom count."""
+        """Hard-delete all atoms, evidence, aliases and forget marks in write_space.
+        Returns deleted atom count."""
         # Rows outside this space can still reference its atoms — a bridge
         # space links back to both parents — and the cascade that handles
         # them lives with the pruner's, in ``AtomSpace.delete_atoms``. It stays
@@ -771,6 +825,10 @@ class Smrti:
         )
         self.db.execute(
             "DELETE FROM aliases WHERE tenant_id=? AND space=?",
+            (self.tenant_id, self.write_space),
+        )
+        self.db.execute(
+            "DELETE FROM forgotten_texts WHERE tenant_id=? AND space=?",
             (self.tenant_id, self.write_space),
         )
         return count

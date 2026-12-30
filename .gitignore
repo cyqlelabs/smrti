@@ -16,3 +16,4 @@ coverage.json
 
 # Benchmark datasets, fetched by `make datasets`
 data/
+uv.lock

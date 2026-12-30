@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import threading
 import time
@@ -862,7 +863,7 @@ def test_recall_keeps_its_local_ranking_and_its_speed_when_the_model_is_loading(
 #
 # Every test above replaces `_load`, which left the one function the fix is
 # about — the import and the checkpoint load — without a line of coverage.
-# These drive the real one against a stand-in `laya` module.
+# These drive the real one against a stand-in `edgejev` module.
 
 
 @contextmanager
@@ -1377,21 +1378,22 @@ def test_replacing_the_shared_engine_survives_a_provider_that_will_not_close():
     reset_decisions(None)
 
 
-def test_the_suite_can_never_start_a_real_checkpoint_load():
-    """The guard in conftest is the reason chunk one stopped aborting.
+@pytest.fixture(scope="module")
+def decisions_mode_at_module_scope():
+    return os.environ.get("SMRTI_DECISIONS")
 
-    A bare LayaProvider begins a real load on a background thread, and in
-    CI — where laya is installed — that thread imports torch. Killed
-    mid-import when the interpreter exits, it takes the process with it
-    (SIGABRT, exit 134) after every test has already passed. This pins the
-    stub in place so that cannot come back unnoticed.
-    """
-    import laya
 
-    # The stub is a bare module object, so it has no file on disk at all.
-    assert getattr(laya, "__file__", None) is None
-    with pytest.raises(RuntimeError, match="never loads a real checkpoint"):
-        laya.load("convaiinnovations/laya-multilingual")
+def test_the_suite_can_never_start_a_real_checkpoint_load(decisions_mode_at_module_scope):
+    """Pins both halves of the conftest guard: the runtime ``LayaProvider``
+    imports is the refusing stand-in, and decisions are already off when a
+    module-scoped fixture builds its engine."""
+    provider = LayaProvider(model="m")
+    try:
+        with pytest.raises(DecisionUnavailable, match="never loads a real checkpoint"):
+            provider._load()
+    finally:
+        provider.close()
+    assert decisions_mode_at_module_scope == "off"
 
 
 # --- where the weights come from -------------------------------------------

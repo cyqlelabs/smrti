@@ -48,6 +48,15 @@ def test_what_a_long_message_says_at_its_end_is_found(mem):
     assert _similarity(mem, buried) > _similarity(mem, opening_only) + 0.2
 
 
+def test_a_warning_at_the_end_of_a_long_message_is_found(mem):
+    """Warnings are scored on their stored vectors, apart from the probe."""
+    warning = mem.remember(FILLER * 8 + "Never restart the payments server at noon.", valence=-0.9)
+
+    found = mem.find_warnings("should I restart the payments server at noon?")
+
+    assert [r.atom.id for r in found] == [warning]
+
+
 def test_a_long_memory_s_windows_go_when_it_changes_or_goes(mem):
     changed, forgotten, deleted = (mem.remember(f"{n}. {LONG}", valence=0.0) for n in range(3))
     each = _windows(mem)[0] // 3

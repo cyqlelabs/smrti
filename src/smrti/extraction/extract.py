@@ -1468,8 +1468,6 @@ async def extract_and_link_hybrid(
                 if not name or etype not in _ALLOWED_NEW_TYPES:
                     continue
                 atom_id = resolver.resolve(name, etype, mem.tenant_id, mem.write_space, [mem.write_space])
-                if not atom_id:
-                    continue
                 _register_entity(entity_ids, name, atom_id)
                 if etype not in ("goal", "preference", "constraint"):
                     mem.atomspace.link_atoms(episode_id, atom_id, "mentions", mem.tenant_id, mem.write_space)

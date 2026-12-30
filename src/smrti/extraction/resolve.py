@@ -27,6 +27,7 @@ from smrti.core.provenance import (
     claim_current_sql,
     forgotten_sql,
 )
+from smrti.core.tombstones import refuses
 from smrti.decisions import DecisionEngine
 from smrti.decisions.extraction import verify_entity
 
@@ -125,7 +126,10 @@ class EntityResolver:
         Only atoms in write_space are ever written to — a match found in a
         space this session merely reads is returned untouched. A forgotten
         atom is never a match on any tier: forgetting is final, and an
-        entity mentioned again after being forgotten is a new one.
+        entity mentioned again after being forgotten is a new one. A goal,
+        preference or constraint is not only a name but something stated, so
+        one that was forgotten is not created again from an agent's turn, and
+        "" is returned.
         """
         # Tier 3 probes once per space, so a repeated name is repeated ONNX work.
         read_spaces = list(dict.fromkeys(read_spaces))
@@ -454,6 +458,8 @@ class EntityResolver:
         vec: list[float] | None = None,
     ) -> str:
         atom_type = self._ENTITY_TYPE_TO_ATOM_TYPE.get(entity_type, "concept")
+        if atom_type != "concept" and refuses(self.db, name, tenant_id, space, self.source):
+            return ""
         try:
             typed = EntityType(entity_type)
         except ValueError:

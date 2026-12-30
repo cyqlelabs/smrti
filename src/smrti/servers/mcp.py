@@ -146,7 +146,13 @@ def _remember(mem: Smrti, args: dict) -> dict:
             intensity=intensity,
             metadata=_write_metadata(source, False) or None,
         )
-    return {"status": "ok", "atom_id": atom_id, "space": mem.write_space}
+    return _written(mem, atom_id)
+
+
+def _written(mem: Smrti, atom_id: str) -> dict:
+    """The reply to a write; with no atom id, one refused because an agent
+    repeated what was forgotten."""
+    return {"status": "ok" if atom_id else "forgotten", "atom_id": atom_id, "space": mem.write_space}
 
 
 def _recall(mem: Smrti, args: dict) -> dict:
@@ -210,7 +216,7 @@ def _believe(mem: Smrti, args: dict) -> dict:
         intensity=args.get("intensity"),
         source=args.get("source", "user"),
     )
-    return {"status": "ok", "atom_id": atom_id, "space": mem.write_space}
+    return _written(mem, atom_id)
 
 
 def _forget(mem: Smrti, args: dict) -> dict:

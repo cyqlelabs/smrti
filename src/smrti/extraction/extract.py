@@ -26,6 +26,8 @@ from smrti.core.provenance import (
     forgotten_sql,
     valence_stated_sql,
 )
+from smrti.core.redact import mask_secrets
+from smrti.core.tombstones import refuses
 from smrti.decisions import DecisionEngine
 from smrti.decisions.extraction import route_extraction, verify_supersession
 from smrti.personality.params import param_value
@@ -511,6 +513,23 @@ def _build_entity_context(mem: "Smrti") -> str:
 # ── Reusable helpers ──────────────────────────────────────────────────────────
 
 
+# The longest a name can be and still name something. Past it a tagged span
+# or a model's string is a passage or an encoded blob, and as an atom it is
+# one nothing will ever mention again.
+_MAX_NAME_CHARS = 512
+
+
+def _entity_name(raw: str | None) -> str:
+    """*raw* with its whitespace collapsed, or nothing when it is no name.
+
+    A name that wrapped over a line was a second entity beside the same name
+    written on one. An over-long one is dropped rather than cut: two of them
+    sharing their opening would become one entity.
+    """
+    name = " ".join((raw or "").split())
+    return name if len(name) <= _MAX_NAME_CHARS else ""
+
+
 def _register_entity(entity_ids: dict[str, str], name: str, atom_id: str) -> None:
     """Record name → atom_id with a lowercase convenience key.
 
@@ -608,7 +627,7 @@ def _resolve_ner_entities(
     ])
 
     for ent in entities:
-        name = (ent.get("name") or "").strip()
+        name = _entity_name(ent.get("name"))
         etype = ent.get("type", "concept")
         # A pronoun is never an atom of its own, whatever reaches this loop.
         if not name or etype == "pronoun":
@@ -616,6 +635,8 @@ def _resolve_ner_entities(
         if etype not in _VALID_TYPES:
             etype = "concept"
         atom_id = resolver.resolve(name, etype, mem.tenant_id, mem.write_space, [mem.write_space])
+        if not atom_id:
+            continue
         _register_entity(entity_ids, name, atom_id)
         # The other names this text uses for the entity, the model's
         # aliases, resolve the claims read from the same text and are never
@@ -644,7 +665,8 @@ def _entity_aliases(ent: dict) -> list[str]:
         aliases = [aliases]
     if not isinstance(aliases, list):
         return []
-    return [alias.strip() for alias in aliases if isinstance(alias, str) and alias.strip()]
+    names = [_entity_name(alias) for alias in aliases if isinstance(alias, str)]
+    return [name for name in names if name]
 
 
 # Lower an atom's tone to a claim's, in both pairs. The claim is the model's
@@ -763,12 +785,10 @@ def _link_claim(
     if predicate is None:
         logger.warning("skipping claim with predicate %r", claim.get("predicate"))
         return
-    subj_raw = claim.get("subject", "")
-    obj_raw = claim.get("object", "")
-    subj_id = _db_resolve_label(subj_raw, entity_ids, mem)
-    obj_id = _claim_object(obj_raw, entity_ids, mem, resolver)
-    if not (subj_id and obj_id and subj_id != obj_id):
+    ends = _claim_ends(claim, predicate, entity_ids, mem, source, resolver)
+    if ends is None:
         return
+    subj_id, obj_id = ends
     claim_valence = max(-1.0, min(1.0, float(claim.get("valence") or 0.0)))
     # A claim edge read from an agent turn carries the agent's provenance, as
     # the atoms it joins do: it is what lets the supersession writer tell a
@@ -802,12 +822,24 @@ def _link_claim(
         )
 
 
+def _claim_ends(
+    claim: dict, predicate: str, entity_ids: dict[str, str], mem: "Smrti", source: str, resolver
+) -> tuple[str, str] | None:
+    """The atoms a claim joins, or None when it draws no edge: an end that
+    names nothing, a claim about itself, or one an agent may not bring back."""
+    subject = _entity_name(claim.get("subject"))
+    obj = _entity_name(claim.get("object"))
+    if refuses(mem.db, f"{subject} {predicate} {obj}", mem.tenant_id, mem.write_space, source):
+        return None
+    subj_id = _db_resolve_label(subject, entity_ids, mem)
+    obj_id = _claim_object(obj, entity_ids, mem, resolver)
+    return (subj_id, obj_id) if subj_id and obj_id and subj_id != obj_id else None
+
+
 def _superseded_label(claim: dict) -> str | None:
     """The object a claim says it replaces, when it names one."""
     old_label = claim.get("supersedes")
-    if isinstance(old_label, str) and old_label.strip():
-        return old_label.strip()
-    return None
+    return (_entity_name(old_label) or None) if isinstance(old_label, str) else None
 
 
 # What the supersession check filed on a claim edge it declined to let
@@ -1192,8 +1224,8 @@ async def extract_claims_only(
     from smrti.call_log import append as _log
 
     entities_block = "\n".join(
-        f"- {e['name']} ({e['type']})" for e in entities
-        if e.get("name") and e.get("type") != "pronoun"
+        f"- {name} ({e['type']})" for e in entities
+        if (name := _entity_name(e.get("name"))) and e.get("type") != "pronoun"
     )
     system_prompt = CLAIMS_ONLY_PROMPT.replace("{entities_block}", entities_block)
 
@@ -1431,11 +1463,13 @@ async def extract_and_link_hybrid(
         if new_entities:
             resolver = _resolver(mem, source, episode_id, content)
             for ent in new_entities:
-                name = (ent.get("name") or "").strip()
+                name = _entity_name(ent.get("name"))
                 etype = ent.get("type", "")
                 if not name or etype not in _ALLOWED_NEW_TYPES:
                     continue
                 atom_id = resolver.resolve(name, etype, mem.tenant_id, mem.write_space, [mem.write_space])
+                if not atom_id:
+                    continue
                 _register_entity(entity_ids, name, atom_id)
                 if etype not in ("goal", "preference", "constraint"):
                     mem.atomspace.link_atoms(episode_id, atom_id, "mentions", mem.tenant_id, mem.write_space)
@@ -1484,7 +1518,11 @@ async def extract_and_link_serialized(
     Acquires a per-session asyncio.Lock so that episode N's entities are fully
     committed before episode N+1's ``_build_entity_context()`` query runs.
     Cross-session concurrency is preserved (different keys = different locks).
+    *content* is the text as it arrived, so its credentials are masked here
+    as they were in the stored episode: it goes to the extraction endpoint,
+    and any span of it can become an entity.
     """
+    content = mask_secrets(content)
     key = f"{mem.tenant_id}:{mem.write_space}"
     async with _session_locks.session(key):
         await extract_and_link_hybrid(

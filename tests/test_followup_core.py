@@ -64,7 +64,7 @@ def test_an_episode_is_embedded_on_its_text_once(mem):
     atom_id = mem.remember(text)
 
     assert _cosine(_vector(mem.db, atom_id), mem.embed.embed(text)) > 0.999
-    assert mem.db.meta_get("vector_format") == "2"
+    assert mem.db.meta_get("vector_format") == "3"
     assert mem.db.fetchall("SELECT key FROM smrti_meta WHERE key LIKE 'vector_reembed %'") == []
 
 
@@ -87,7 +87,7 @@ def test_a_file_with_older_vectors_is_re_embedded_a_batch_per_epoch(db_path, mon
         old[atom_id] = mem.embed.embed(f"{text[:100]} {text}")
         mem.db.execute_batch([
             *vec_delete([atom_id]),
-            vec_insert(atom_id, struct.pack(f"{len(old[atom_id])}f", *old[atom_id]), T, S, text[:100]),
+            *vec_insert(atom_id, [old[atom_id]], T, S, text[:100]),
         ])
     mem.db.execute("DELETE FROM smrti_meta WHERE key = 'vector_format'")
     clear_registry()

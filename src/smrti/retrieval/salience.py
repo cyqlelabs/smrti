@@ -16,13 +16,14 @@ def compute_salience(
     w_valence: float = 0.10,
     valence_weight: float = 0.2,
     standing_scale: float = 1.0,
+    lexical_match: float = 0.0,
 ) -> float:
     """
     S = similarity x ( w_sim
                      + w_sti  x normalized_sti
                      + w_conf x confidence
                      + w_lti  x normalized_lti
-                     + w_val  x |valence| x intensity )
+                     + w_val  x |valence| x intensity ) x ( 1 + lexical_match )
 
     Relevance gates standing. The four standing terms say how much the graph
     has come to trust an atom; similarity says how much the atom is about the
@@ -44,6 +45,15 @@ def compute_salience(
     graph has come to trust about a model's own output counts for less, while
     how much it is about the question is a property of the query and is left
     whole.
+
+    ``lexical_match`` is how much of the query's information the atom's own
+    words carry, in [0, 1] (see ``fan_out._lexical_entry_points``). Two texts
+    of one topic sit at nearly the same cosine, and what tells the answer
+    from its neighbour is often a name or a number both the question and the
+    answer spell out: of 45 LongMemEval questions whose answer missed the
+    first five places, BM25 ranked it in its own first five for 26. It
+    multiplies, so it at most doubles an atom's salience, and an atom that
+    is not about the question stays at zero whatever words it shares.
     """
     # Dynamic weight scaling: severe negative-valence atoms shift weight
     # from STI to valence so old-but-critical errors outrank recent trivia.
@@ -60,4 +70,4 @@ def compute_salience(
         + w_lti * min(lti / 2.0, 1.0)
         + w_valence * abs(valence) * intensity
     )
-    return max(0.0, similarity) * (w_similarity + standing_scale * standing)
+    return max(0.0, similarity) * (w_similarity + standing_scale * standing) * (1.0 + lexical_match)

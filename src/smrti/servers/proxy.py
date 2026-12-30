@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -327,7 +326,7 @@ async def _remember(
     source: str = "user",
     tone: tuple[float, float | None] | None = None,
 ) -> str:
-    """Store one turn as an episode, off the event loop — the dedup lookup
+    """Store one turn as an episode, off the event loop — the duplicate lookup
     waits on the read pool and the write on any epoch's transaction."""
     return await asyncio.get_running_loop().run_in_executor(
         None, _remember_now, content, tenant_id, write_space, source, tone
@@ -342,16 +341,6 @@ def _remember_now(
     tone: tuple[float, float | None] | None,
 ) -> str:
     mem = get_mem(tenant_id, write_space)
-    if mem.is_ignored(content):
-        return ""
-    # Dedup: skip if an identical episode already exists for this tenant/space
-    content_hash = hashlib.sha256(content.encode()).hexdigest()
-    existing = mem.db.fetchone(
-        "SELECT id FROM atoms WHERE tenant_id = ? AND space = ? AND type = 'episode' AND content_hash = ?",
-        (tenant_id, write_space, content_hash),
-    )
-    if existing:
-        return ""
     # Valence is left to the engine to read from the text unless the client
     # stated one (see _stated_tone). Passing an estimate in would record it
     # as a tone the caller stated, and a proxied conversation has no caller
@@ -361,7 +350,7 @@ def _remember_now(
     valence, intensity = tone if tone is not None else (None, None)
     return mem.remember(
         content, type="episode", probability=0.75, metadata=meta,
-        valence=valence, intensity=intensity,
+        valence=valence, intensity=intensity, unless_stored=True,
     )
 
 

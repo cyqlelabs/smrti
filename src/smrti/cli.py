@@ -189,7 +189,7 @@ def status(
 
 @app.command()
 def stop(
-    mode: str = typer.Argument("", help="Mode to stop: rest, viz, proxy or town. All if omitted."),
+    mode: str = typer.Argument("", help="Mode to stop: rest, viz, proxy, town or decisions. All if omitted."),
     port: int = typer.Option(0, help="Only stop the server bound to this port"),
     timeout: float = typer.Option(10.0, help="Seconds to wait for a graceful shutdown"),
 ) -> None:

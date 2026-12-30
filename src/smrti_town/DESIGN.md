@@ -8,7 +8,7 @@ description of what currently runs.
 
 The game starts with an empty grass field. No buildings, no people, no UI clutter. Just terrain.
 
-**Step 1 — Place the Town Hall.** The player taps/clicks the map to place the Town Hall. This is the only manual building placement in the entire game. The Town Hall appears as a real sprite on the isometric grid. This anchors the town's center.
+**Step 1 — Place the Town Hall.** The player taps/clicks the map to place the Town Hall. This is the only manual building placement in the entire game. The Town Hall appears as a real sprite on the isometric grid. This anchors the town's center. *Not so today: the player places every building by hand, from the toolbar or after an approval.*
 
 **Step 2 — Choose the Mayor.** A selection screen presents 3 LLM-generated candidates (name, portrait description, short bio, personality traits). The player picks one. Gender, background, and governing style vary. The Mayor's personality directly biases all future council decisions (e.g., a fiscally conservative mayor will resist expensive proposals; a progressive one will prioritize education and culture early).
 
@@ -45,14 +45,14 @@ Money flows back in through:
 
 - **Taxes** — Property tax (per house), business tax (per commercial building), income tax (% of citizen earnings). The Treasurer sets rates; too high = citizens leave, too low = treasury dries up.
 - **Commerce** — Markets, shops, and businesses generate trade income. A percentage flows to the treasury.
-- **Tourism** — Eventually, if the town has cultural buildings (museum, theater), visitors spend money.
+- **Tourism** — Eventually, if the town has cultural buildings (museum, theater), visitors spend money. *Unwired.*
 - **Trade routes** — Once the town has a trading post, external trade generates passive income.
 
 ### 2.3 Citizen Economy
 
 Each citizen has a personal wallet:
 
-- **Income** — Earned from employment (job-specific wages), odd jobs if unemployed, or welfare if destitute.
+- **Income** — Earned from employment (job-specific wages), odd jobs if unemployed, or welfare if destitute. *Welfare is unwired.*
 - **Expenses** — Food, rent, goods, education fees, healthcare. These create demand that drives business creation.
 - **Savings** — Citizens with surplus may eventually start businesses (entrepreneurship).
 
@@ -116,7 +116,7 @@ The LLM chooses from a canonical building catalog included in its prompt. This e
 - Granary (food storage, famine buffer)
 - Warehouse (goods storage)
 - Trading Post (external trade)
-- Bridge (cross terrain)
+- Bridge (cross terrain) *(not in the catalog yet)*
 
 **Cultural:**
 - Park (recreation, free)
@@ -222,7 +222,7 @@ When a citizen gains enough skill, they can fill a professional role:
 
 1. A building is built that requires staff (e.g., clinic needs a doctor).
 2. The system checks if any citizen has the required skill level.
-3. If yes, they're hired. If no, the building operates at reduced capacity until someone qualifies or a skilled immigrant arrives.
+3. If yes, they're hired. If no, the building operates at reduced capacity until someone qualifies or a skilled immigrant arrives. *Unwired: jobs go to any idle adult whatever their skill, and an unstaffed building earns in full.*
 4. Citizens with high commerce + savings may petition to open their own business.
 
 ---
@@ -260,7 +260,7 @@ Not all buildings of the same type look identical. Each building gets a visual v
 - **Shops** — Signage and facade differ by business type.
 - **Public buildings** — Unique per type but with wear/upgrade states.
 
-When a building is placed, a variant is randomly selected from the available sprites for that type. Over time, buildings can be upgraded (visual change + stat improvement).
+When a building is placed, a variant is randomly selected from the available sprites for that type. Over time, buildings can be upgraded (visual change + stat improvement). *Upgrades and wear states are unwired.*
 
 ---
 
@@ -304,6 +304,8 @@ There's no hard win state — it's a sandbox. But there are milestones and failu
 - Population 50, 100, 200
 - Self-sustaining economy (treasury grows without player intervention)
 - Cultural landmark (museum/theater attracts tourism)
+
+*Town milestones are unwired: the only ones that fire are personal, by age (school, adolescence, graduation, first career, retirement).*
 
 ### Failure Triggers
 - Treasury hits zero with debt — town goes bankrupt, services shut down, citizens leave.

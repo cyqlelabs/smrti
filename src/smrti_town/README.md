@@ -23,7 +23,7 @@ python -m uvicorn smrti_town.server:app --port 8430
 
 Open `http://localhost:8430`. The game begins with the founding sequence:
 
-1. **Place the Town Hall** — click the empty field. This is the only manual building placement required.
+1. **Place the Town Hall** — click the empty field. You place later buildings the same way, from the toolbar or after approving a proposal.
 2. **Choose the Mayor** — pick from LLM-generated candidates, each with a bio, personality, and governing style. The mayor's personality biases every future council decision.
 3. **Meet the Council** — the mayor appoints four advisors (sheriff, superintendent, doctor, treasurer), each arguing from their own domain. Then the simulation starts.
 
@@ -59,7 +59,7 @@ The director adjusts simulated time per tick:
 |------|-------|------|
 | Scene | 15 min | Two or more citizens share a place |
 | Routine | 2 h | Default |
-| Montage | 8 h | Everyone sleeping or solo |
+| Montage | 8 h | Night, with no two citizens in the same place |
 | Skip | 168 h | Manual skip-week request |
 
 ### Memory shapes behaviour
@@ -88,7 +88,7 @@ Every citizen has a 9-level needs hierarchy (inspired by Maslow): hunger, shelte
 
 ### The council governs
 
-Every sim-day the council convenes. Given the town state (population, treasury, buildings, unmet needs), each advisor argues from their domain and the mayor proposes one action — biased by their personality. The player can **approve** (money is deducted, construction happens), **reject** (the council reconvenes), or **counter-propose** from the building catalog. The LLM writes the debate; a template fallback keeps meetings running offline.
+Every sim-day the council convenes. Given the town state (population, treasury, buildings, unmet needs), each advisor argues from their domain and the mayor proposes one action — biased by their personality. The player can **approve** (you then place the building, which is when the treasury pays for it), **reject** (the council reconvenes), or **counter-propose** from the building catalog. The LLM writes the debate; a template fallback keeps meetings running offline.
 
 ### Citizens petition
 

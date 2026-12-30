@@ -5,8 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-# Install (editable)
-pip install -e .
+# Install (editable, with the test runner)
+pip install -e . pytest
 
 # Run all tests
 pytest tests/
@@ -111,7 +111,7 @@ City-builder simulation built on the Smrti memory engine: the player founds a to
 
 ## Rules
 
-- **No hardcoded English.** Smrti is multilingual (50+ languages). Never use English word lists, prefixes, or patterns for filtering or logic. Use language-agnostic approaches: GLiNER `classify_text`, embedding similarity, span-length ratios, or word-count heuristics.
+- **No hardcoded English.** Smrti is multilingual (50+ languages). Never use English word lists, prefixes, or patterns for filtering or logic. Use language-agnostic approaches: GLiNER zero-shot span labels, embedding similarity, span-length ratios, or word-count heuristics.
 
 ## Key Design Decisions
 

@@ -43,7 +43,7 @@ pip install smrti
 
 ### Container
 
-Same package as `pip install smrti`, with the embedding model bundled so a fresh container recalls offline instead of stalling on a first-run download.
+Same package as `pip install smrti`, with the embedding and NER models baked in, so a fresh container stores, tags and recalls offline. The models make the image a 4 GB download.
 
 ```bash
 docker run -d -p 8420:8420 -v smrti-data:/data ghcr.io/cyqlelabs/smrti
@@ -59,7 +59,7 @@ docker run -d -p 8421:8421 -v smrti-data:/data \
 ```
 
 - **Tags** — every `v*` release publishes `latest`, the exact version, and a rolling `MAJOR.MINOR`; pin whichever you want to track.
-- **Storage** — `/data` holds the database, the weights that download on first use (NER on the first extraction, the decision model on the first decision), and the mapped copies of the embedding and NER models that the first load writes; mount a volume or all of them die with the container.
+- **Storage** — `/data` holds the database, the NER weights, the memory-mapped copies of both baked-in models, and the decision model, which downloads on the first decision. Docker fills a new named volume with the baked-in files; a bind mount hides them, so the NER weights download again on first use. Without a mount, everything in `/data` dies with the container.
 - **User** — runs as non-root `smrti`.
 
 ## Quick Start
@@ -97,7 +97,7 @@ print(f"Updated {epoch.beliefs_updated} beliefs, pruned {epoch.atoms_pruned} ato
 
 The constructor also takes `tenant_id`, `write_space`, `read_spaces`, `ignore_patterns`, and `temporal` (see [Multi-Tenant / Space Model](#multi-tenant--space-model)). The Python API stores, recalls, forgets, and consolidates; entity extraction and relative-date resolution run in the server modes (pass `temporal=True` for dates here).
 
-Three model downloads happen on first use, each once: the embedding model (first `remember`/`recall`), the [decision model](#semantic-decisions) (250 MB, or the 93 MB student on small machines), and the NER weights (first extraction, server modes only; about 1.1 GB on disk). With the default decision settings the model loads on a background thread at the first `remember` whose estimated tone is −0.3 or lower; that write keeps its estimate. `SMRTI_DECISIONS=off` skips the download. Plan memory for what you turn on: the decision model peaked at 746 MB resident on the tone benchmark (about 1.07 GB with the embedding model), and the NER encoder holds about 400 MB plus its tokenizer. The total resident size of a server with everything on has not been measured; `SMRTI_DECISIONS=off` and `SMRTI_EXTRACT_MODE=llm` (no local tagger) are the two switches that shrink it most.
+Three model downloads happen on first use, each once: the embedding model (first `remember`/`recall`), the [decision model](#semantic-decisions) (250 MB, or the 93 MB student on small machines), and the NER weights (first write in a server mode, or with `temporal=True`; 2.5 GB, plus a 1.2 GB memory-mapped copy written on the first load). With the default decision settings the model loads on a background thread at the first `remember` whose estimated tone is −0.3 or lower; that write keeps its estimate. `SMRTI_DECISIONS=off` skips the download. Plan memory for what you turn on: the decision model peaked at 746 MB resident on the tone benchmark (about 1.07 GB with the embedding model), and the NER encoder holds about 400 MB plus its tokenizer. The total resident size of a server with everything on has not been measured; `SMRTI_DECISIONS=off` and `SMRTI_EXTRACT_MODE=llm` (no local tagger) are the two switches that shrink it most.
 
 ### CLI
 
@@ -422,7 +422,7 @@ Patterns are matched with `re.search` (anchors optional) and apply to all server
 
 A browser cannot send the header, so with a key set `/viz` shows a login form. The key is posted once in the request body, and the browser keeps only a random session token in an HttpOnly, SameSite=Strict cookie, which authenticates reads only and ends when the server restarts. The CLI warns when you bind to a non-loopback host without a key set, and `serve town` and `serve decisions`, which check no key at all, warn on any non-loopback bind.
 
-**Prometheus metrics** — REST and proxy expose `GET /metrics` in Prometheus text format, with zero extra dependencies. Gauges include `smrti_atoms_total`, `smrti_atoms_by_type`, `smrti_epoch_count`, and the active personality hyperparameters, all labeled by `tenant` and `space`.
+**Prometheus metrics** — REST and proxy expose `GET /metrics` in Prometheus text format, with zero extra dependencies. Metrics include `smrti_atoms_total`, `smrti_atoms_by_type`, `smrti_epoch_count`, and the active personality hyperparameters, all labeled by `tenant` and `space`.
 
 ## Multi-Tenant / Space Model
 
@@ -562,6 +562,7 @@ smrti serve town   # simulation + frontend on :8430
 ## Testing
 
 ```bash
+pip install -e . pytest
 pytest tests/ -v
 ```
 

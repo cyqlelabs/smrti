@@ -1039,7 +1039,7 @@
       <div class="wrap">
         <p class="section-label">API</p>
         <h2 class="section-title">Eight operations</h2>
-        <p class="section-text">remember, recall, attend, believe, reinforce, reflect, forget, personality. The Python API is the same interface the MCP and REST servers expose.</p>
+        <p class="section-text">remember, recall, attend, believe, reinforce, reflect, forget, personality. REST exposes all eight. MCP folds believe into remember and leaves out attend and reinforce.</p>
 
         <div class="code-tabs" role="tablist">
           <button class="code-tab active" role="tab" aria-selected="true" aria-controls="tab-remember" data-panel="tab-remember">remember</button>
@@ -1080,7 +1080,7 @@ results = engine.<span class="fn">recall</span>(<span class="st">"deployment ris
     )
 
 <span class="cm"># KNN + BM25, fused &rarr; 1-hop graph expansion &rarr; salience &rarr; diversity cap</span>
-<span class="cm"># Negative-valence atoms surface first when relevant</span></pre></div>
+<span class="cm"># An old failure keeps its rank against recent trivia</span></pre></div>
 
         <div class="code-panel" role="tabpanel" id="tab-attend"><pre><span class="cm"># Read wide without raising attention, rerank it yourself,</span>
 <span class="cm"># then boost only what you kept</span>
@@ -1174,7 +1174,7 @@ engine.<span class="fn">set_personality</span>(<span class="st">"analytical"</sp
             <p class="salience-card-title">Severity classification</p>
             <p class="salience-card-text">Each recall result carries a severity tag. The proxy injects memories into the system prompt as labelled lines, <code style="font-family:var(--font-mono);font-size:0.935em;color:var(--accent-warm)">Constraint:</code>, <code style="font-family:var(--font-mono);font-size:0.935em;color:var(--accent-warm)">Outdated:</code>, or <code style="font-family:var(--font-mono);font-size:0.935em;color:var(--accent-warm)">Note:</code>, and states the <code style="font-family:var(--font-mono);font-size:0.935em;color:var(--accent-warm)">YOU MUST NOT</code> and <code style="font-family:var(--font-mono);font-size:0.935em;color:var(--accent-warm)">AVOID</code> rules once above them. A stated warning that bears on the question is injected even when it falls outside top_k.</p>
             <ul class="severity-list">
-              <li class="sev-crit">critical_warning &mdash; caller-stated valence &lt; &minus;0.5, intensity &gt; 0.5, on anything but a bare concept</li>
+              <li class="sev-crit">critical_warning &mdash; caller-stated valence &lt; &minus;0.5, intensity &gt; 0.5, on anything but a bare concept, until a later claim replaces it</li>
               <li class="sev-anti">known_antipattern &mdash; a belief or claim a later claim replaced, or one at probability &lt; 0.3 with confidence &gt; 0.3</li>
               <li class="sev-ctx">context &mdash; neutral background</li>
             </ul>
@@ -1362,7 +1362,7 @@ engine.<span class="fn">set_personality</span>(<span class="st">"analytical"</sp
       <div class="wrap">
         <p class="section-label">Serve</p>
         <h2 class="section-title">Five modes, same engine</h2>
-        <p class="section-text">All server modes run entity extraction after every <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">remember()</code> call, building concept nodes and relation edges from stored episodes (GLiNER locally, an LLM for the claims), and resolve relative dates against the write time. Disable with <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">SMRTI_EXTRACT=0</code> and <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">SMRTI_TEMPORAL=0</code>. Set <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">SMRTI_API_KEY</code> to require a key on every HTTP request, or <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">SMRTI_API_KEYS</code> to bind keys to tenants; REST and proxy expose Prometheus metrics at <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">/metrics</code>. <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">smrti stop</code> ends whatever <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">smrti serve</code> started.</p>
+        <p class="section-text">MCP, REST and the proxy run entity extraction after every <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">remember()</code> call, building concept nodes and relation edges from stored episodes (GLiNER locally, an LLM for the claims), and resolve relative dates against the write time. Disable with <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">SMRTI_EXTRACT=0</code> and <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">SMRTI_TEMPORAL=0</code>. Set <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">SMRTI_API_KEY</code> to require a key on every REST, proxy and visualizer request, or <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">SMRTI_API_KEYS</code> to bind keys to tenants; REST and proxy expose Prometheus metrics at <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">/metrics</code>. <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">smrti stop</code> ends whatever <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">smrti serve</code> started. A sixth command, <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">smrti serve decisions</code>, serves the small decision model on port 8731 instead of the memory engine.</p>
 
         <div class="serve-grid" style="margin-top:2rem">
           <div class="serve-mode">

@@ -320,7 +320,7 @@ Works with any OpenAI-compatible upstream, including local llama.cpp, vLLM, or O
 
 ### Memory Visualizer
 
-`smrti serve viz` opens a browser-based graph explorer to inspect atoms, relations, and attention weights, plus an **LLM Calls** debug tab showing every extraction request with full request/response, timing, and recalled memories. With an API key set, the page opens on a login form (see [Security & Monitoring](#security--monitoring)).
+`smrti serve viz` opens a browser-based graph explorer to inspect atoms, relations, and attention weights, plus an **LLM Calls** debug tab showing every proxied chat, extraction request, and decision with full request/response, timing, and recalled memories. With an API key set, the page opens on a login form (see [Security & Monitoring](#security--monitoring)).
 
 [![Smrti Visualizer](docs/visualizer.png)](docs/visualizer.png)
 

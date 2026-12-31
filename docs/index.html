@@ -1017,17 +1017,17 @@
             <div class="arch-layer-arrow">&darr;</div>
             <div class="arch-layer">
               <span class="arch-layer-name">extraction</span>
-              <span class="arch-layer-files">extract.py (hybrid GLiNER + LLM extraction) &middot; ner.py (16-type zero-shot NER) &middot; resolve.py (tiered entity resolution; near matches only propose) &middot; pronouns.py &middot; sentiment.py &middot; temporal.py (relative dates resolved at write time) &middot; aliases.py</span>
+              <span class="arch-layer-files">extract.py (hybrid GLiNER + LLM extraction) &middot; ner.py (16-type zero-shot NER) &middot; resolve.py (tiered entity resolution; near matches only propose) &middot; pronouns.py &middot; sentiment.py &middot; temporal.py (relative dates resolved at write time) &middot; aliases.py &middot; prompts.py</span>
             </div>
             <div class="arch-layer-arrow">&darr;</div>
             <div class="arch-layer">
               <span class="arch-layer-name">decisions</span>
-              <span class="arch-layer-files">engine.py (the one door, cached) &middot; policies.py &middot; provider.py &middot; laya.py (int8 ONNX, no PyTorch) &middot; model.py &middot; retrieval.py (rerank) &middot; extraction.py (routing, supersession, entity, tone) &middot; audit.py</span>
+              <span class="arch-layer-files">engine.py (the one door, cached) &middot; policies.py &middot; provider.py &middot; laya.py (int8 ONNX, no PyTorch) &middot; student/ (smaller distilled model) &middot; local.py &middot; remote.py &middot; model.py &middot; retrieval.py (rerank) &middot; extraction.py (routing, supersession, entity, tone) &middot; audit.py</span>
             </div>
             <div class="arch-layer-arrow">&darr;</div>
             <div class="arch-layer">
               <span class="arch-layer-name">core</span>
-              <span class="arch-layer-files">models.py &middot; atomspace.py &middot; db.py &middot; embed.py &middot; weights.py &middot; provenance.py</span>
+              <span class="arch-layer-files">models.py &middot; atomspace.py &middot; db.py &middot; embed.py &middot; weights.py &middot; provenance.py &middot; redact.py &middot; tombstones.py</span>
             </div>
           </div>
         </div>
@@ -1151,7 +1151,7 @@ engine.<span class="fn">set_personality</span>(<span class="st">"analytical"</sp
       <div class="wrap">
         <p class="section-label">Retrieval</p>
         <h2 class="section-title">Salience scoring</h2>
-        <p class="section-text">Candidates come from a vector KNN and a BM25 search fused by reciprocal rank fusion, then one hop out through the graph. Relevance gates standing: similarity multiplies the standing terms, so a memory unrelated to the question (cosine at or below zero) never ranks, and standing only reorders the related ones. Personality hyperparameters set the weights, and a diversity cap keeps one moment's repeats from filling the answer.</p>
+        <p class="section-text">Candidates come from a vector KNN and a BM25 search fused by reciprocal rank fusion, then one hop out through the graph. Relevance gates standing: similarity multiplies the standing terms, so a memory unrelated to the question (cosine at or below zero) never ranks, and standing only reorders the related ones. The keyword match, from 0 to 1, is how much of the question's rare words a memory spells out, so the one that names the right person or number beats its neighbours on the same topic. Personality hyperparameters set the weights, and a diversity cap keeps one moment's repeats from filling the answer.</p>
 
         <div class="formula-block">
           <div class="formula">
@@ -1161,7 +1161,7 @@ engine.<span class="fn">set_personality</span>(<span class="st">"analytical"</sp
             <span class="op">+</span> <span class="var">w<sub>conf</sub></span> <span class="op">&times;</span> confidence
             <span class="op">+</span> <span class="var">w<sub>lti</sub></span> <span class="op">&times;</span> LTI
             <span class="op">+</span> <span class="var">w<sub>val</sub></span> <span class="op">&times;</span> |valence| <span class="op">&times;</span> intensity
-            <span class="op">)</span>
+            <span class="op">)</span> <span class="op">&times;</span> <span class="op">(</span>1 <span class="op">+</span> keyword match<span class="op">)</span>
           </div>
         </div>
 
@@ -1188,28 +1188,28 @@ engine.<span class="fn">set_personality</span>(<span class="st">"analytical"</sp
       <div class="wrap">
         <p class="section-label">Decisions</p>
         <h2 class="section-title">Five judgements a rule cannot make</h2>
-        <p class="section-text">Is this message worth an extraction call? Does this memory answer the question? Does this claim replace the older one? Does this mention name someone already in the graph? Is this negative tone about a failure or about the speaker's mood? A local multilingual model answers each as a typed question — a probability, a choice among options, a score — and never writes prose. It runs as an int8 ONNX graph on CPU. Each task's default follows its measurement: only tone is on, and the other four stay off until a measurement shows they help.</p>
+        <p class="section-text">Is this message worth an extraction call? Does this memory answer the question? Does this claim replace the older one? Does this mention name someone already in the graph? Is this negative tone about a failure or about the speaker's mood? A local multilingual model answers each as a typed question — a probability, a choice among options, a score — and never writes prose. It runs as an int8 ONNX graph on CPU. Each task's default follows its measurement: only tone is on, and the other four stay off until a measurement shows they help. The figures are in the <a href="https://github.com/cyqlelabs/smrti#semantic-decisions" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;border-bottom:1px solid var(--border)">README</a>.</p>
 
         <div class="usecase-grid">
           <div class="usecase-card">
             <div class="usecase-title">routing &middot; off</div>
-            <div class="usecase-desc">Whether an episode needs the LLM claim extraction: chatter skips it, a durable fact that names no entity can force it. On the gate set it avoided 1 of 11 skippable calls and skipped claim extraction for 2 of 11 durable facts.</div>
+            <div class="usecase-desc">Whether an episode needs the LLM claim extraction: chatter skips it, a durable fact that names no entity can force it. Off because it also skipped claim extraction for some durable facts.</div>
           </div>
           <div class="usecase-card">
             <div class="usecase-title">rerank &middot; off</div>
-            <div class="usecase-desc">Whether each shortlisted memory answers the question, links to the answer, describes a replaced state, or contradicts the premise, blended with salience. On LongMemEval-S at top_k 5, with 0.23.0's vectors, it retrieved 0.650 against 0.675 without it, and added about 4.5 s to an uncached recall.</div>
+            <div class="usecase-desc">Whether each shortlisted memory answers the question, links to the answer, describes a replaced state, or contradicts the premise, blended with salience. Off because it lowered the LongMemEval-S hit rate and slowed recall by seconds.</div>
           </div>
           <div class="usecase-card">
             <div class="usecase-title">supersession &middot; off</div>
-            <div class="usecase-desc">Whether a new claim replaces an older one; ambiguity keeps both. On 25 English and Spanish pairs it blocked 12 of 13 wrong cuts of a current fact, let one through, and also blocked 7 of 8 real updates.</div>
+            <div class="usecase-desc">Whether a new claim replaces an older one; ambiguity keeps both. Off because it blocked most real updates along with the wrong cuts.</div>
           </div>
           <div class="usecase-card">
             <div class="usecase-title">entity &middot; off</div>
-            <div class="usecase-desc">Which existing atom an uncertain mention names; under the confidence line a duplicate is made rather than a wrong merge. On 17 cases no answer reached the 0.6 line, so it merged nothing.</div>
+            <div class="usecase-desc">Which existing atom an uncertain mention names; under the confidence line a duplicate is made rather than a wrong merge. Off because no answer in the test set was confident enough to use.</div>
           </div>
           <div class="usecase-card">
             <div class="usecase-title">tone &middot; on</div>
-            <div class="usecase-desc">Whether an estimated negative valence is about the thing the memory describes or the speaker's own mood. Mood is damped so an apology does not rank and persist like the failure it is about; a stated valence is never questioned. It damped 2 of 14 speaker-toned sentences and none of 15 about a failure or rule.</div>
+            <div class="usecase-desc">Whether an estimated negative valence is about the thing the memory describes or the speaker's own mood. Mood is damped so an apology does not rank and persist like the failure it is about; a stated valence is never questioned. On because the only sentences it damped in the test set were apologies, never a failure or a rule.</div>
           </div>
         </div>
 
@@ -1372,7 +1372,7 @@ engine.<span class="fn">set_personality</span>(<span class="st">"analytical"</sp
           </div>
           <div class="serve-mode">
             <div class="serve-mode-name">REST</div>
-            <div class="serve-mode-desc">FastAPI on port 8420. JSON request/response. remember, recall, reinforce, reflect, forget, status, personality, and the two-space routes space_query and space_merge.</div>
+            <div class="serve-mode-desc">FastAPI on port 8420. JSON request/response. remember, recall, attend, believe, reinforce, reflect, forget, status, personality, and the two-space routes space_query and space_merge.</div>
             <div class="serve-mode-cmd">smrti serve rest</div>
           </div>
           <div class="serve-mode">
@@ -1408,18 +1408,18 @@ engine.<span class="fn">set_personality</span>(<span class="st">"analytical"</sp
       <div class="wrap">
         <p class="section-label">Benchmarks</p>
         <h2 class="section-title">Retrieval scored apart from answering</h2>
-        <p class="section-text">Two harnesses ingest a published dataset as episodes and answer its questions through <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">recall</code>. Retrieval and answering are scored separately, so a strong answering model cannot hide a retrieval regression. Retrieval was re-run on 2026-11-25 with extraction off, no consolidation epochs, decisions off unless stated, and the deterministic preset.</p>
+        <p class="section-text">Two harnesses ingest a published dataset as episodes and answer its questions through <code style="font-family:var(--font-mono);font-size:0.99em;color:var(--accent-warm)">recall</code>. Retrieval and answering are scored separately, so a strong answering model cannot hide a retrieval regression. The current figures, and how to run them, are in the <a href="https://github.com/cyqlelabs/smrti#benchmarks" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;border-bottom:1px solid var(--border)">README</a>.</p>
         <div class="usecase-grid" style="margin-top:2rem">
           <div class="usecase-card">
             <div class="usecase-title">LongMemEval-S</div>
-            <div class="usecase-desc">40 questions, one per ability in turn. Retrieval hit 0.775 at top_k 5, 0.825 at 10 (the proxy default), 0.950 at 50; evidence recall 0.634, 0.737, 0.928. Answers scored 0.900 at top_k 50 in the August run.</div>
+            <div class="usecase-desc">Does recall bring back the evidence? 40 questions, one per ability in turn, scored on whether the memories holding the answer are returned at top_k 5, 10 and 50.</div>
           </div>
           <div class="usecase-card">
             <div class="usecase-title">HaluMem</div>
-            <div class="usecase-desc">August run, 3 personas, 180 questions. Correct 0.517, hallucination 0.394, omission 0.089. Strong on what the user never said (2.9% invented), weak on synthesis.</div>
+            <div class="usecase-desc">Does the agent invent things? 3 personas, 180 questions, each answer graded correct, hallucinated or omitted. Strong on what the user never said, weak on synthesis.</div>
           </div>
         </div>
-        <p style="font-size:0.88rem;color:var(--text-dim);margin-top:0.75rem">Small subsets and a single judge, so not comparable to published leaderboards, which report answer accuracy on all 500 LongMemEval questions. How to run them, and what each measures, is in the <a href="https://github.com/cyqlelabs/smrti#benchmarks" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;border-bottom:1px solid var(--border)">README</a>.</p>
+        <p style="font-size:0.88rem;color:var(--text-dim);margin-top:0.75rem">Small subsets and a single judge, so not comparable to published leaderboards, which report answer accuracy on all 500 LongMemEval questions.</p>
       </div>
     </section>
   </main>
@@ -1511,9 +1511,10 @@ engine.<span class="fn">set_personality</span>(<span class="st">"analytical"</sp
         {
           id: 'receive', num: '①', label: 'Receive',
           accent: '#6366f1', bg: '#1e1b4b', text: '#c7d2fe',
-          desc: 'The message enters through MCP, REST, or a proxy interface. Relative dates are resolved against the write time, and emotional tone — valence and intensity — is auto-detected from the text.',
+          desc: 'The message enters through MCP, REST, or a proxy interface. API keys and tokens with a recognizable format are masked, relative dates are resolved against the write time, and emotional tone — valence and intensity — is auto-detected from the text.',
           nodes: [
             { name: 'Interface',           tip: 'Entry point — MCP, REST, or proxy protocol' },
+            { name: 'Secret Masking',      tip: 'Cuts API keys and tokens to their prefix before anything is stored' },
             { name: 'Temporal Resolution', tip: '\u2018ma\u00f1ana\u2019 \u2192 the date it meant, resolved against the write time' },
             { name: 'Emotional Tone',      tip: 'Detects valence and intensity of the message' },
           ]
@@ -1559,13 +1560,13 @@ engine.<span class="fn">set_personality</span>(<span class="st">"analytical"</sp
         {
           id: 'recall', num: '⑤', label: 'Recall',
           accent: '#a855f7', bg: '#2d1b4e', text: '#e9d5ff',
-          desc: 'A vector KNN and a BM25 search are fused by reciprocal rank fusion. Graph expansion follows relation edges outward. Salience ranks by relevance times standing, the local decision model can judge the shortlist as evidence for the question (off by default), and a diversity cap keeps one moment’s repeats from filling the answer.',
+          desc: 'A vector KNN and a BM25 search are fused by reciprocal rank fusion. Graph expansion follows relation edges outward. Salience ranks by relevance times standing, raised by the keyword match, the local decision model can judge the shortlist as evidence for the question (off by default), and a diversity cap keeps one moment’s repeats from filling the answer.',
           nodes: [
-            { name: 'Semantic Search', tip: 'KNN vector similarity across all memories' },
+            { name: 'Semantic Search', tip: 'KNN vector similarity across all memories, long ones in windows' },
             { name: 'Lexical Search',  tip: 'BM25 over the words themselves, in any language' },
             { name: 'Rank Fusion',     tip: 'Reciprocal rank fusion picks the candidate pool' },
             { name: 'Graph Expansion', tip: 'Follow relation edges to related concepts' },
-            { name: 'Salience Ranking',tip: 'similarity \u00d7 (attention + confidence + LTI + valence weights)' },
+            { name: 'Salience Ranking',tip: 'similarity \u00d7 (attention + confidence + LTI + valence weights) \u00d7 (1 + keyword match)' },
             { name: 'Evidence Judgement', tip: 'Off by default: a typed judgement of the shortlist (answers, links, superseded, contradicts)' },
             { name: 'Diversity Cap',   tip: 'Repeats from one moment yield to other evidence' },
           ]

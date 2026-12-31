@@ -209,3 +209,73 @@ def test_remember_source_is_advertised_in_the_tool_schema():
     assert source["enum"] == ["user", "agent"]
     assert source["default"] == "user"
     assert "source" not in schema["required"]
+
+
+def test_forget_names_the_ids_the_space_does_not_hold(mem):
+    """An id from another space read as ``ok`` with nothing forgotten, and a
+    caller working through a list counted it as done."""
+    here = mem.remember("the boiler was serviced in May", valence=0.0)
+
+    mixed = handle_tool(mem, "smrti_forget", {"atom_ids": [here, "elsewhere"]})
+    assert mixed["status"] == "ok"
+    assert mixed["softened"] == ["the boiler was serviced in May"]
+    assert mixed["not_found"] == ["elsewhere"]
+
+    none = handle_tool(mem, "smrti_forget", {"atom_ids": ["elsewhere"]})
+    assert none["status"] == "not_found"
+    assert none["not_found"] == ["elsewhere"]
+
+
+# ── unless_stored ─────────────────────────────────────────────────────────────
+
+def _episodes(mem, content):
+    return mem.db.fetchall("SELECT id FROM atoms WHERE content = ?", (content,))
+
+
+def test_a_repeat_answers_with_the_memory_already_stored(mem):
+    args = {"content": "Send the camera report", "unless_stored": True}
+    first = handle_tool(mem, "smrti_remember", args)
+    again = handle_tool(mem, "smrti_remember", args)
+
+    assert first["status"] == "ok"
+    assert again["status"] == "exists"
+    assert again["atom_id"] == first["atom_id"]
+    assert len(_episodes(mem, args["content"])) == 1
+
+
+def test_a_repeat_is_stored_again_when_nobody_asked_otherwise(mem):
+    for _ in range(2):
+        assert handle_tool(mem, "smrti_remember", {"content": "ok then"})["status"] == "ok"
+    assert len(_episodes(mem, "ok then")) == 2
+
+
+def test_a_copy_that_can_no_longer_surface_does_not_stop_a_repeat(mem):
+    """An agent's episode decays under the surfacing floor before it is
+    pruned; pointing at that copy would lose the repeat."""
+    args = {"content": "The backup finished", "source": "agent", "unless_stored": True}
+    sunk = handle_tool(mem, "smrti_remember", args)["atom_id"]
+    mem.db.execute("UPDATE atoms SET confidence = 0.001 WHERE id = ?", (sunk,))
+
+    again = handle_tool(mem, "smrti_remember", args)
+    assert again["status"] == "ok"
+    assert again["atom_id"] != sunk
+
+
+def test_a_stated_tone_is_not_a_repeat_of_an_unstated_one(mem):
+    """The tone is the news: skipped, a warning about words already stored
+    would never have been recorded."""
+    text = "Deploying on a Friday took the site down"
+    handle_tool(mem, "smrti_remember", {"content": text, "unless_stored": True})
+
+    warned = {"content": text, "valence": -0.9, "unless_stored": True}
+    first = handle_tool(mem, "smrti_remember", warned)
+    assert first["status"] == "ok"
+    assert [w.atom.id for w in mem.find_warnings(text)] == [first["atom_id"]]
+    assert handle_tool(mem, "smrti_remember", warned)["status"] == "exists"
+
+
+def test_unless_stored_is_for_episodes(mem):
+    result = handle_tool(
+        mem, "smrti_remember", {"content": "The sky is blue", "type": "belief", "unless_stored": True}
+    )
+    assert "error" in result

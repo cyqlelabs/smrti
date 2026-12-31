@@ -204,6 +204,9 @@ class RememberRequest(BaseModel):
     valence: Optional[float] = None
     intensity: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     source: str = "user"
+    # Answer with the episode already stored under this exact text instead of
+    # storing another. For a client that sends every turn it sees.
+    unless_stored: bool = False
     space: Optional[SpaceName] = None
 
     @field_validator("source")
@@ -212,6 +215,12 @@ class RememberRequest(BaseModel):
         if v not in ("user", "agent"):
             raise ValueError("source must be 'user' or 'agent'")
         return v
+
+    @model_validator(mode="after")
+    def _once_is_for_episodes(self) -> "RememberRequest":
+        if self.unless_stored and self.type != "episode":
+            raise ValueError("unless_stored applies to episodes only")
+        return self
 
 
 class RecallRequest(BaseModel):
@@ -319,7 +328,7 @@ async def remember(req: RememberRequest, request: Request):
     result = await _run_sync(handle_tool, mem, "smrti_remember", req.model_dump())
     if cfg.EXTRACT:
         episode_id = result.get("atom_id", "")
-        if episode_id:
+        if episode_id and result["status"] == "ok":
             from smrti.extraction.extract import extract_and_link_serialized
             auth = upstream_authorization(request)
             task = asyncio.create_task(

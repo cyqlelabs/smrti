@@ -14,7 +14,7 @@ When calling this tool, you MUST:
 
 Use type=belief with an evidence string to assert a probabilistic fact (starts with lower initial confidence, builds through evidence). The system extracts entities, assigns truth values, and links to existing knowledge.
 
-Status `forgotten` means the user had this memory forgotten and your own (`source=agent`) copy of it was not stored: do not rephrase it to store it again.""",
+Status `forgotten` means the user had this memory forgotten and your own (`source=agent`) copy of it was not stored: do not rephrase it to store it again. Status `exists` (only with `unless_stored`) means this exact text was already remembered; `atom_id` is that memory.""",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -29,6 +29,11 @@ Status `forgotten` means the user had this memory forgotten and your own (`sourc
                     "enum": ["user", "agent"],
                     "default": "user",
                     "description": "Who authored this content. Use `agent` for your own replies — agent-authored memories are extracted conservatively, weighted lower, and decay unless the user picks them up. Use `user` (the default) for what the user actually said.",
+                },
+                "unless_stored": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Store an episode only if this exact text is not already remembered here. For text that recurs without saying anything new, such as a scheduled prompt.",
                 },
             },
             "required": ["content"],
@@ -69,7 +74,7 @@ Status `forgotten` means the user had this memory forgotten and your own (`sourc
                 "atom_ids": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Exact memory ids to forget, instead of a query",
+                    "description": "Exact memory ids to forget, instead of a query; ids this space does not hold come back in `not_found`",
                 },
                 "cascade": {
                     "type": "boolean",

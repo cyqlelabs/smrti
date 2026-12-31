@@ -121,6 +121,9 @@ def _remember(mem: Smrti, args: dict) -> dict:
     # mistake — so it is resolved in one place rather than here.
     valence = args.get("valence")
     atom_type = args.get("type", "episode")
+    once = args.get("unless_stored") is True
+    if once and atom_type != "episode":
+        return {"error": "unless_stored applies to episodes only"}
     # Provenance and valence are read once and handed to both writers. The
     # belief branch used to drop them, so every belief in the graph read as
     # source-less and unemotional however it was stored — which cost
@@ -137,6 +140,16 @@ def _remember(mem: Smrti, args: dict) -> dict:
             intensity=intensity,
             source=source,
         )
+    elif once:
+        atom_id, created = mem.remember_once(
+            content=content,
+            probability=args.get("probability", 0.8),
+            valence=valence,
+            intensity=intensity,
+            metadata=_write_metadata(source, False) or None,
+        )
+        if atom_id and not created:
+            return {"status": "exists", "atom_id": atom_id, "space": mem.write_space}
     else:
         atom_id = mem.remember(
             content=content,
@@ -219,17 +232,39 @@ def _believe(mem: Smrti, args: dict) -> dict:
     return _written(mem, atom_id)
 
 
+def _not_held(mem: Smrti, atom_ids: list[str]) -> list[str]:
+    """The *atom_ids* that name nothing in the write space."""
+    ids = list(dict.fromkeys(atom_ids))
+    held = {
+        row["id"]
+        for row in mem.db.fetchall(
+            f"""SELECT id FROM atoms
+                WHERE id IN ({", ".join("?" for _ in ids)}) AND tenant_id = ? AND space = ?""",
+            (*ids, mem.tenant_id, mem.write_space),
+        )
+    }
+    return [atom_id for atom_id in ids if atom_id not in held]
+
+
 def _forget(mem: Smrti, args: dict) -> dict:
     atom_ids = args.get("atom_ids")
     query = args.get("query")
     cascade = args.get("cascade") is True
+    missing: list[str] = []
     if atom_ids:
+        missing = _not_held(mem, atom_ids)
         forgotten = mem.forget(atom_ids=list(atom_ids), cascade=cascade)
     elif query and query.strip():
         forgotten = mem.forget(query=query, top_k=5, cascade=cascade)
     else:
         return {"error": "smrti_forget needs a non-empty query or atom_ids"}
     result = {"status": "ok", "softened": forgotten}
+    # An id from another space is left alone, and said to be: "ok" over an
+    # empty list read as done to a caller that had not named the space.
+    if missing:
+        result["not_found"] = missing
+        if not forgotten:
+            result["status"] = "not_found"
     if args.get("reason"):
         result["reason"] = args["reason"]
     return result
@@ -426,7 +461,7 @@ def run_mcp_server() -> None:
         if name == "smrti_remember" and cfg.EXTRACT:
             episode_id = result.get("atom_id", "")
             content = arguments.get("content", "")
-            if episode_id and content:
+            if result.get("status") == "ok" and episode_id and content:
                 from smrti.extraction.extract import extract_and_link_serialized
                 task = asyncio.create_task(
                     extract_and_link_serialized(

@@ -64,6 +64,33 @@ def test_remember_default_type(client):
     assert resp.status_code == 200
 
 
+def test_a_repeat_is_not_extracted_again(client):
+    """Extraction re-read every repeat of a scheduled prompt and filed fresh
+    evidence for each entity in it, so the graph grew surer of a prompt than
+    of its user."""
+    extracted = []
+
+    async def extract(episode_id, *_args, **_kwargs):
+        extracted.append(episode_id)
+
+    body = {"content": "Send the nightly camera report", "unless_stored": True}
+    with patch("smrti.servers.config.EXTRACT", True), \
+         patch("smrti.extraction.extract.extract_and_link_serialized", extract):
+        first = client.post("/remember", json=body).json()
+        again = client.post("/remember", json=body).json()
+
+    assert again["status"] == "exists"
+    assert again["atom_id"] == first["atom_id"]
+    assert extracted == [first["atom_id"]]
+
+
+def test_unless_stored_on_a_belief_is_refused(client):
+    resp = client.post("/remember", json={
+        "content": "The sky is blue", "type": "belief", "unless_stored": True,
+    })
+    assert resp.status_code == 422
+
+
 # ── /recall ───────────────────────────────────────────────────────────────────
 
 def test_recall_returns_memories(client):

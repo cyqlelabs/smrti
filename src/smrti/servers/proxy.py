@@ -348,10 +348,10 @@ def _remember_now(
     # come back as a constraint the agent must obey.
     meta = {"source": source} if source != "user" else {}
     valence, intensity = tone if tone is not None else (None, None)
-    return mem.remember(
-        content, type="episode", probability=0.75, metadata=meta,
-        valence=valence, intensity=intensity, unless_stored=True,
+    atom_id, created = mem.remember_once(
+        content, probability=0.75, metadata=meta, valence=valence, intensity=intensity,
     )
+    return atom_id if created else ""
 
 
 async def _extract_and_link(

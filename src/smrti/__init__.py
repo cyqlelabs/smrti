@@ -33,9 +33,11 @@ from smrti.core.models import (
 from smrti.core.provenance import (
     ATOM_FORGOTTEN,
     ATOM_METADATA_JSON,
+    SEVERE_RETAINED_SQL,
     SOURCE_AGENT,
     SOURCE_USER,
     VALENCE_STATED,
+    valence_stated_sql,
 )
 from smrti.core.redact import mask_secrets
 from smrti.core.tombstones import mark_statements, refuses
@@ -223,7 +225,6 @@ class Smrti:
         valence: float | None = None,
         intensity: float | None = None,
         metadata: dict | None = None,
-        unless_stored: bool = False,
     ) -> str:
         """Store *content* as an atom of the given type.
 
@@ -240,10 +241,8 @@ class Smrti:
         Credentials are masked first (:func:`smrti.core.redact.mask_secrets`),
         so no form of the text that is stored, embedded or read by a model
         holds one. Returns the atom id, or "" when nothing was stored: the
-        content matches an ignore pattern, an agent is repeating what was
-        forgotten here (:mod:`smrti.core.tombstones`), or, with
-        ``unless_stored``, the space already remembers an episode with this
-        exact text.
+        content matches an ignore pattern, or an agent is repeating what was
+        forgotten here (:mod:`smrti.core.tombstones`).
         """
         if self.is_ignored(content):
             return ""
@@ -257,13 +256,48 @@ class Smrti:
                 source=meta.get("source", SOURCE_USER),
                 metadata=meta,
             )
+        return self._store(content, type, probability, valence, intensity, metadata)[0]
+
+    def remember_once(
+        self,
+        content: str,
+        probability: float = 0.8,
+        valence: float | None = None,
+        intensity: float | None = None,
+        metadata: dict | None = None,
+    ) -> tuple[str, bool]:
+        """Store *content* as an episode unless the write space already
+        remembers one with exactly this text.
+
+        Returns the episode's id and whether this call created it, so a caller
+        knows whether there is anything new to extract. For a client that
+        sends whole conversations or scheduled prompts, where the same words
+        arrive again and say nothing new; ``("", False)`` when
+        :meth:`remember` would have stored nothing.
+        """
+        if self.is_ignored(content):
+            return "", False
+        return self._store(
+            content, "episode", probability, valence, intensity, metadata, once=True
+        )
+
+    def _store(
+        self,
+        content: str,
+        type: str,
+        probability: float,
+        valence: float | None,
+        intensity: float | None,
+        metadata: dict | None,
+        once: bool = False,
+    ) -> tuple[str, bool]:
         self._note_activity()
         source = (metadata or {}).get("source", SOURCE_USER)
         content, temporal = self._resolve_deixis(mask_secrets(content))
-        if unless_stored and self._is_stored(content):
-            return ""
+        if once and (stored := self._stored_episode(content, stated=valence is not None)):
+            return stored, False
         if refuses(self.db, content, self.tenant_id, self.write_space, source):
-            return ""
+            return "", False
         valence, stated, tone = self._resolve_valence(content, valence, source=source, kind=type)
         atom = Atom(
             type=AtomType(type),
@@ -282,16 +316,30 @@ class Smrti:
                 {**_write_metadata("", stated), **tone, **(metadata or {})}, temporal
             ),
         )
-        return self.atomspace.add_atom(atom)
+        return self.atomspace.add_atom(atom), True
 
-    def _is_stored(self, content: str) -> bool:
-        """Whether the write space remembers an episode with exactly this text."""
-        return self.db.fetchone(
-            f"""SELECT 1 FROM atoms
+    def _stored_episode(self, content: str, stated: bool) -> str | None:
+        """The id of an episode in the write space with exactly this text.
+
+        Only one that can still surface: an agent's episode decays under the
+        floor before it is pruned, and answering with that copy would lose the
+        repeat. And with a *stated* tone, only one whose tone was stated too:
+        the tone is what the caller is reporting, and a warning about words
+        already stored would otherwise be dropped.
+        """
+        row = self.db.fetchone(
+            f"""SELECT id FROM atoms
                 WHERE tenant_id = ? AND space = ? AND type = 'episode'
-                  AND content_hash = ? AND NOT {ATOM_FORGOTTEN}""",
-            (self.tenant_id, self.write_space, hashlib.sha256(content.encode()).hexdigest()),
-        ) is not None
+                  AND content_hash = ? AND NOT {ATOM_FORGOTTEN}
+                  AND (confidence >= ? OR {SEVERE_RETAINED_SQL})
+                  AND (NOT ? OR {valence_stated_sql()})""",
+            (
+                self.tenant_id, self.write_space,
+                hashlib.sha256(content.encode()).hexdigest(),
+                self._surfacing_floor(), stated,
+            ),
+        )
+        return row["id"] if row else None
 
     def _resolve_deixis(self, content: str) -> tuple[str, list[dict]]:
         """Annotate relative dates in *content* and return what they resolved to.
